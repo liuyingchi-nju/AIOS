@@ -13,19 +13,21 @@ from src.agents.agent_process import (
 )
 
 from src.utils.global_param import (
-    thread_pool,
-    agent_process_queue,
-    agent_pool
+    # agent_thread_pool,
+    # agent_process_queue,
+    agent_pool,
+    # llm
 )
 
 import argparse
 
-from concurrent.futures import wait
+from concurrent.futures import as_completed
+
+import numpy as np
 
 class MathAgent(BaseAgent):
-    def __init__(self, agent_name, task_input):
-        BaseAgent.__init__(self, agent_name, task_input)
-        print(agent_name + " has been initialized.")
+    def __init__(self, agent_name, task_input, llm, agent_process_queue):
+        BaseAgent.__init__(self, agent_name, task_input, llm, agent_process_queue)
         
     
     def run(self):
@@ -33,7 +35,8 @@ class MathAgent(BaseAgent):
         prefix = self.prefix
         task_input = self.task_input
         prompt += prefix
-        
+        waiting_times = []
+        turnaround_times = []
         task_input = "The required task is: " + task_input
         prompt += task_input
         
@@ -47,26 +50,46 @@ class MathAgent(BaseAgent):
             prompt += "In step {}: ".format(i) + step
 
             # FIFO request and response
-            time.sleep(5)
+            # time.sleep(5)
             
-            agent_process = AgentProcess(self.get_aid(), self.get_agent_name(), prompt)
-            self.send_request(agent_process)
+            # response = agent_process_queue.submit(self.get_response, prompt)
+            # respondor = agent_process_queue.submit(self.get_response, prompt)
 
-            print("Request has been sent.")
+            # response = ""
+            # for r in as_completed([respondor]):
+            #     response = r.result()
+            start_time = time.time()
+            print("Math Agent")
 
-            agent_process.set_status("Waiting")
+            print(f"Start time: {start_time}")
+            args = [prompt, start_time]
+            task = self.agent_process_queue.submit(lambda p:self.get_response(*p), args)
+            response = ""
+            waiting_time = -1
+            for r in as_completed([task]):
+                response, waiting_time = r.result()
+            waiting_times.append(waiting_time)
+            finished_time = time.time()
+            print(f"Finished time: {finished_time}")
 
-            response = thread_pool.submit(self.get_response, agent_process)
+            turnaround_time = finished_time - start_time
+            turnaround_times.append(turnaround_time)
+            # print(f"Turnaround time: {turnaround_time}")
 
-            wait([response])
+            # print(response)
+            # print(agent_process.get_response())
 
-            agent_process.set_status("Done")
-            
-            prompt += "Response at step {} is: ".format(i) + agent_process.get_response()
+            # agent_process.set_status("Done")
+            # prompt += "Generated content at step {} is: ".format(i) + agent_process.get_response()
+            prompt += "Generated content at step {} is: ".format(i) + response
 
-        res = self.parse_result(prompt)
-        time.sleep(10)
+        # res = self.parse_result(prompt)
+        # time.sleep(10)
         self.set_status("Done")
+        print("Math Agent")
+        print(f"Avg waiting time: {np.mean(np.array(waiting_times))}")
+        print(f"Avg turnaround time: {np.mean(np.array(turnaround_times))}\n")
+
 
     def parse_result(self, prompt):
         length = prompt.index("Response at step {} is: ")
@@ -83,6 +106,7 @@ if __name__ == "__main__":
     agent = MathAgent(args.agent_name, args.task_input)
 
     agent_pool.append(agent)
-
-    thread_pool.submit(agent.run)
+    # agent_thread_pool.submit(agent.run)
+    agent.run()
+    # thread_pool.submit(agent.run)
     # agent.run()
