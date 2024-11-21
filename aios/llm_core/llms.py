@@ -66,13 +66,4 @@ class LLM:
                     log_mode=log_mode
                 )
 
-    def address_syscall(self,
-                        llm_syscall,
-                        temperature=0.0) -> None:
-        """Address request sent from the agent
-
-        Args:
-            agent_request: AgentProcess object that contains request sent from the agent
-            temperature (float, optional): Parameter to control the randomness of LLM output. Defaults to 0.0.
-        """
-        return self.model.address_syscall(llm_syscall, temperature)
+    

@@ -65,7 +65,27 @@ class GPTLLM(BaseLLM):
                 response = self.llm_generate(llm_syscall)
             else:
                 query = llm_syscall.query
-                print(query)
+                query.tools = [
+  {
+    "type": "function",
+    "function": {
+      "name": "arxiv_arxiv",
+      "description": "Query articles or topics in arxiv",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Input query that describes what to search in arxiv"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  }
+]
                 response = self.model.chat.completions.create(
                     model=self.model_name,
                     messages=query.messages,
