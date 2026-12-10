@@ -1,0 +1,374 @@
+import io
+import json
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, UploadFile
+from pypdf import PdfReader
+
+from cerebrum.llm.apis import LLMQuery
+
+
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_PAPER_CHARS = 30_000
+
+
+class WebTaskStore:
+    def __init__(
+        self,
+        max_tasks: int = 50,
+        storage_path: str | Path | None = None,
+    ):
+        self._tasks: dict[str, dict[str, Any]] = {}
+        self._order: list[str] = []
+        self._lock = threading.RLock()
+        self._max_tasks = max_tasks
+        self._storage_path = (
+            Path(storage_path)
+            if storage_path is not None
+            else Path(__file__).resolve().parents[1] / "proc" / "web_tasks.json"
+        )
+        self._load()
+
+    def _load(self):
+        if not self._storage_path.exists():
+            return
+        try:
+            data = json.loads(self._storage_path.read_text(encoding="utf-8"))
+            tasks = data.get("tasks", {})
+            order = data.get("order", [])
+            if not isinstance(tasks, dict) or not isinstance(order, list):
+                return
+            self._tasks = {
+                str(task_id): task
+                for task_id, task in tasks.items()
+                if isinstance(task, dict)
+            }
+            self._order = [
+                str(task_id) for task_id in order if str(task_id) in self._tasks
+            ][-self._max_tasks :]
+            self._tasks = {
+                task_id: self._tasks[task_id] for task_id in self._order
+            }
+            interrupted = []
+            for task_id, task in self._tasks.items():
+                if task.get("status") in {"queued", "running"}:
+                    task.update(
+                        {
+                            "status": "failed",
+                            "progress": 100,
+                            "current_step": "中断",
+                            "message": "服务重启导致任务中断，请重新提交。",
+                            "error": "服务重启导致任务中断。",
+                            "updated_at": datetime.now(timezone.utc).isoformat(),
+                        }
+                    )
+                    interrupted.append(task_id)
+            if interrupted:
+                self._save_locked()
+        except (OSError, ValueError, TypeError):
+            self._tasks = {}
+            self._order = []
+
+    def _save_locked(self):
+        self._storage_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = self._storage_path.with_suffix(".tmp")
+        temp_path.write_text(
+            json.dumps(
+                {"tasks": self._tasks, "order": self._order},
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        temp_path.replace(self._storage_path)
+
+    def create(
+        self,
+        mode: str,
+        question: str,
+        paper_text: str,
+        filename: str | None,
+        parent_task_id: str | None = None,
+        history: list[dict[str, str]] | None = None,
+    ):
+        task_id = uuid.uuid4().hex[:12]
+        now = datetime.now(timezone.utc).isoformat()
+        task = {
+            "id": task_id,
+            "mode": mode,
+            "title": "深度分析" if mode == "deep" else "快速问答",
+            "question": question,
+            "filename": filename,
+            "paper_text": paper_text,
+            "parent_id": parent_task_id,
+            "history": (history or [])[-6:],
+            "status": "queued",
+            "progress": 5,
+            "current_step": "排队",
+            "message": "任务正在等待执行。",
+            "result": "",
+            "error": "",
+            "created_at": now,
+            "updated_at": now,
+        }
+        with self._lock:
+            self._tasks[task_id] = task
+            self._order.append(task_id)
+            while len(self._order) > self._max_tasks:
+                oldest = self._order.pop(0)
+                self._tasks.pop(oldest, None)
+            self._save_locked()
+        return task
+
+    def update(self, task_id: str, **changes):
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return
+            task.update(changes)
+            task["updated_at"] = datetime.now(timezone.utc).isoformat()
+            self._save_locked()
+
+    def get(self, task_id: str, include_private: bool = False):
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return None
+            data = dict(task)
+        if not include_private:
+            data.pop("paper_text", None)
+        return data
+
+    def list(self, limit: int = 20):
+        with self._lock:
+            ids = list(reversed(self._order))[:limit]
+            tasks = []
+            for task_id in ids:
+                task = self._tasks.get(task_id)
+                if task is None:
+                    continue
+                public_task = dict(task)
+                public_task.pop("paper_text", None)
+                tasks.append(public_task)
+            return tasks
+
+
+def _extract_text(filename: str | None, content: bytes) -> str:
+    lower_name = (filename or "").lower()
+    if lower_name.endswith(".pdf") or content.startswith(b"%PDF"):
+        reader = PdfReader(io.BytesIO(content))
+        pages = [page.extract_text() or "" for page in reader.pages]
+        return "\n".join(pages).strip()
+    try:
+        return content.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return content.decode("gb18030").strip()
+
+
+def _response_text(result: Any) -> str:
+    response = result.get("response") if isinstance(result, dict) else result
+    if response is None:
+        raise RuntimeError("模型没有返回结果。")
+    status_code = getattr(response, "status_code", 200)
+    error = getattr(response, "error", None)
+    if error or (isinstance(status_code, int) and status_code >= 400):
+        raise RuntimeError(str(error or f"模型调用失败，状态码 {status_code}"))
+    message = getattr(response, "response_message", None)
+    if message is not None:
+        return str(message)
+    return str(response)
+
+
+def _run_llm(execute_request: Callable, prompt: str) -> str:
+    query = LLMQuery(
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "你是论文分析助手。只依据用户提供的论文文本回答；"
+                    "信息不足时明确指出，不编造实验结果或引用。"
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ],
+        action_type="chat",
+        message_return_type="text",
+    )
+    return _response_text(execute_request("paper_analysis_web", query))
+
+
+def _process_task(
+    store: WebTaskStore,
+    execute_request: Callable,
+    task_id: str,
+    mode: str,
+    paper_text: str,
+    question: str,
+    history: list[dict[str, str]],
+):
+    try:
+        paper_text = paper_text[:MAX_PAPER_CHARS]
+        store.update(
+            task_id,
+            status="running",
+            progress=15,
+            current_step="准备论文上下文",
+            message="AIOS 正在准备论文内容。",
+        )
+
+        history_text = ""
+        if history:
+            history_parts = []
+            for turn in history:
+                history_parts.append(
+                    f"前序问题：{turn.get('question', '')}\n"
+                    f"前序回答：{str(turn.get('result', ''))[:4000]}"
+                )
+            history_text = "\n\n前序对话：\n" + "\n\n".join(history_parts)
+
+        context = (
+            f"论文文本：\n{paper_text}"
+            f"{history_text}\n\n用户当前问题：\n{question}"
+        )
+        if mode == "quick":
+            store.update(
+                task_id,
+                progress=55,
+                current_step="生成回答",
+                message="模型正在回答问题。",
+            )
+            answer = _run_llm(execute_request, context)
+        else:
+            steps = [
+                ("摘要与研究问题", "概括论文的研究问题、核心观点和主要结论。"),
+                ("主要贡献", "列出论文的主要贡献，并说明相对已有工作的差异。"),
+                ("方法设计", "解释论文的方法、关键假设和执行流程。"),
+                ("实验设置", "整理数据集、基线、指标和实验设置。"),
+                ("结果分析", "总结主要实验结果，并区分作者结论与证据。"),
+                ("局限与风险", "分析论文的局限、适用边界和潜在风险。"),
+                ("复现与验证", "提出验证论文结论或复现实验时需要关注的关键点。"),
+                ("综合结论", "结合以上内容，对论文价值给出简明、审慎的总结。"),
+            ]
+            sections = []
+            for index, (title, instruction) in enumerate(steps):
+                store.update(
+                    task_id,
+                    progress=15 + int(75 * index / len(steps)),
+                    current_step=title,
+                    message=f"正在分析：{title}",
+                )
+                answer = _run_llm(
+                    execute_request,
+                    f"{context}\n\n当前分析任务：{instruction}",
+                )
+                sections.append(f"## {title}\n{answer}")
+            answer = "\n\n".join(sections)
+
+        store.update(
+            task_id,
+            status="completed",
+            progress=100,
+            current_step="完成",
+            message="分析已完成。",
+            result=answer,
+        )
+    except Exception as exc:
+        store.update(
+            task_id,
+            status="failed",
+            progress=100,
+            current_step="失败",
+            message="任务执行失败。",
+            error=str(exc),
+        )
+
+
+def create_task_router(execute_request: Callable) -> APIRouter:
+    router = APIRouter()
+    store = WebTaskStore()
+
+    @router.post("/tasks", status_code=202)
+    async def create_task(
+        background_tasks: BackgroundTasks,
+        mode: str = Form(...),
+        question: str = Form(...),
+        paper_text: str | None = Form(default=None),
+        file: UploadFile | None = File(default=None),
+        parent_task_id: str | None = Form(default=None),
+    ):
+        if mode not in {"quick", "deep"}:
+            raise HTTPException(status_code=400, detail="mode 必须是 quick 或 deep")
+        question = question.strip()
+        if not question:
+            raise HTTPException(status_code=400, detail="请输入分析问题")
+
+        extracted = (paper_text or "").strip()
+        filename = None
+        history: list[dict[str, str]] = []
+        if parent_task_id:
+            parent = store.get(parent_task_id, include_private=True)
+            if parent is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="上一轮任务已不可用，请重新添加论文后再提问。",
+                )
+            history = list(parent.get("history", []))
+            history.append(
+                {
+                    "question": parent.get("question", ""),
+                    "result": parent.get("result") or parent.get("error") or "",
+                }
+            )
+            if not extracted:
+                extracted = parent.get("paper_text", "")
+                filename = parent.get("filename")
+
+        if file is not None:
+            content = await file.read()
+            if len(content) > MAX_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="文件不能超过 20 MB")
+            filename = file.filename
+            try:
+                extracted = _extract_text(filename, content) or extracted
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"无法读取论文文件：{exc}")
+
+        if not extracted:
+            raise HTTPException(status_code=400, detail="请上传论文文件或粘贴论文文本")
+
+        task = store.create(
+            mode,
+            question,
+            extracted,
+            filename,
+            parent_task_id=parent_task_id,
+            history=history,
+        )
+        background_tasks.add_task(
+            _process_task,
+            store,
+            execute_request,
+            task["id"],
+            mode,
+            extracted,
+            question,
+            history,
+        )
+        return store.get(task["id"])
+
+    @router.get("/tasks")
+    def list_tasks(limit: int = 20):
+        return {"tasks": store.list(limit=max(1, min(limit, 50)))}
+
+    @router.get("/tasks/{task_id}")
+    def get_task(task_id: str):
+        task = store.get(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        return task
+
+    return router

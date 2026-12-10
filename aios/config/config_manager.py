@@ -57,15 +57,15 @@ class ConfigManager:
         if not os.path.exists(self.config_path):
             raise FileNotFoundError(f"Config file not found at {self.config_path}")
 
-        with open(self.config_path, 'r') as f:
+        with open(self.config_path, 'r', encoding='utf-8') as f:
             self.config = yaml.safe_load(f)
 
     def save_config(self):
         """
         Saves the current configuration to the YAML file.
         """
-        with open(self.config_path, 'w') as f:
-            yaml.safe_dump(self.config, f)
+        with open(self.config_path, 'w', encoding='utf-8') as f:
+            yaml.safe_dump(self.config, f, allow_unicode=True)
 
     def update_api_key(self, provider: str, api_key: str):
         """

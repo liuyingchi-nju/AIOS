@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="基于 AIOS 的论文分析工作台，支持对话式快速问答和多步骤深度分析。"
+    />
+    <title>论文分析助手</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23182836'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-size='36' font-family='Arial' font-weight='700' fill='white'%3EP%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./styles.css?v=chat-20261210-5" />
+  </head>
+  <body>
+    <header class="app-header">
+      <a class="brand" href="/" aria-label="论文分析助手首页">
+        <span class="brand-mark" aria-hidden="true">P</span>
+        <span class="brand-name">论文分析助手</span>
+        <span class="brand-tag">AIOS</span>
+      </a>
+      <div class="header-actions">
+        <div class="connection-status" id="serverStatus" role="status">
+          <span class="status-dot"></span>
+          <span id="serverStatusText">连接中</span>
+        </div>
+        <button class="header-button" id="clearConversation" type="button">
+          新对话
+        </button>
+      </div>
+    </header>
+
+    <main class="app-layout">
+      <section class="chat-column" aria-label="论文分析对话">
+        <div class="chat-topbar">
+          <div>
+            <h1>论文深度阅读</h1>
+            <p>上传一篇论文，然后围绕它提问或生成完整分析。</p>
+          </div>
+        </div>
+
+        <div class="message-scroll" id="messageScroll">
+          <div class="message-list" id="messageList">
+            <article class="message assistant-message">
+              <div class="message-avatar" aria-hidden="true">P</div>
+              <div class="message-content">
+                <div class="message-author">论文分析助手</div>
+                <div class="message-bubble">
+                  <p>你好，我可以帮你阅读论文、解释方法、核对实验，或生成结构化的深度分析。</p>
+                  <p>请先在输入框上方添加论文，再描述你的问题。</p>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+
+        <div class="composer-area">
+          <form class="composer" id="taskForm">
+            <div class="composer-context">
+              <button class="context-button" id="attachButton" type="button">
+                <span aria-hidden="true">＋</span>
+                添加论文
+              </button>
+              <input
+                id="paperFile"
+                name="file"
+                type="file"
+                accept=".pdf,.txt,.md"
+                hidden
+              />
+              <button class="file-chip" id="fileChip" type="button" hidden>
+                <span id="fileLabel"></span>
+                <span class="file-remove" aria-label="移除文件">×</span>
+              </button>
+              <button class="context-button" id="textToggle" type="button">
+                粘贴论文文本
+              </button>
+            </div>
+
+            <div class="paper-text-wrap" id="paperTextWrap" hidden>
+              <textarea
+                id="paperText"
+                name="paper_text"
+                rows="5"
+                placeholder="在这里粘贴论文摘要或正文。"
+              ></textarea>
+            </div>
+
+            <textarea
+              class="question-input"
+              id="question"
+              name="question"
+              rows="1"
+              required
+              placeholder="询问论文内容，或要求生成深度分析…"
+            ></textarea>
+
+            <div class="composer-footer">
+              <fieldset class="mode-picker" aria-label="分析方式">
+                <label>
+                  <input type="radio" name="mode" value="quick" checked />
+                  <span>快速问答</span>
+                </label>
+                <label>
+                  <input type="radio" name="mode" value="deep" />
+                  <span>深度分析</span>
+                </label>
+              </fieldset>
+              <div class="send-group">
+                <span class="composer-hint">Enter 发送</span>
+                <button class="send-button" id="submitButton" type="submit">
+                  <span id="submitLabel">发送</span>
+                  <span aria-hidden="true">↑</span>
+                </button>
+              </div>
+            </div>
+            <p class="form-message" id="formMessage" role="status"></p>
+          </form>
+          <p class="disclaimer">分析结果仅供参考，请结合原文核验重要结论。</p>
+        </div>
+      </section>
+
+      <aside class="task-sidebar" aria-label="任务详情">
+        <section class="execution-panel" aria-labelledby="executionTitle">
+          <div class="sidebar-heading">
+            <div>
+              <p class="eyebrow">当前任务</p>
+              <h2 id="executionTitle">执行状态</h2>
+            </div>
+            <span class="status-badge" id="taskStatus">等待任务</span>
+          </div>
+
+          <div class="task-empty" id="taskEmpty">
+            <p>尚未提交任务。</p>
+          </div>
+
+          <div class="task-detail" id="taskDetail" hidden>
+            <div class="progress-track" aria-hidden="true">
+              <span class="progress-value" id="progressValue"></span>
+            </div>
+            <div class="step-list" id="stepList">
+              <span class="step active">1. 排队</span>
+              <span class="step">2. 执行</span>
+              <span class="step">3. 保存</span>
+              <span class="step">4. 完成</span>
+            </div>
+            <p class="task-message" id="taskMessage">等待任务执行。</p>
+          </div>
+        </section>
+
+        <section class="recent-section" aria-labelledby="recentTitle">
+          <div class="sidebar-heading compact">
+            <div>
+              <p class="eyebrow">历史</p>
+              <h2 id="recentTitle">最近任务</h2>
+            </div>
+            <button class="text-button" id="clearRecent" type="button">
+              清空
+            </button>
+          </div>
+          <div class="recent-list" id="recentList">
+            <p class="empty-state">暂无任务记录。</p>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <script src="./app.js?v=chat-20261210-5" defer></script>
+  </body>
+</html>

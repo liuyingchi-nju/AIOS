@@ -1,6 +1,6 @@
 from aios.context.simple_context import SimpleContextManager
 from aios.llm_core.routing import RouterStrategy, SequentialRouting, SmartRouting
-from aios.llm_core.local import HfLocalBackend
+from aios.llm_core.local import DemoBackend, HfLocalBackend
 from aios.utils.id_generator import generator_tool_call_id
 from cerebrum.llm.apis import LLMQuery, LLMResponse
 from litellm import completion
@@ -158,6 +158,7 @@ class LLMAdapter:
             "anthropic": "ANTHROPIC_API_KEY",
             "huggingface": "HF_AUTH_TOKEN",
             "novita": "NOVITA_API_KEY",
+            "deepseek": "DEEPSEEK_API_KEY",
         }
         
         logger.info("=== LLMAdapter Initialization ===")
@@ -250,6 +251,9 @@ class LLMAdapter:
                         base_url=config.hostname,
                         api_key=config.api_key or "sk-placeholder" # Use provided key or a placeholder
                     )
+
+                case "demo":
+                    return DemoBackend(model_name=config.name)
                     
                 case _:
                     # Handle LiteLLM supported backends
@@ -261,6 +265,7 @@ class LLMAdapter:
                     key_var_map = {
                         "openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY",
                         "anthropic": "ANTHROPIC_API_KEY", "groq": "GROQ_API_KEY",
+                        "deepseek": "DEEPSEEK_API_KEY",
                         # Add others as needed
                     }
                     if backend_name in key_var_map and not os.getenv(key_var_map[backend_name]):
@@ -950,6 +955,15 @@ class LLMAdapter:
                     generated_text = model.generate(**completion_kwargs)
                     # logger.debug(f"[{model_name}] HfLocalBackend generated: {generated_text[:100]}...")
                     # HfLocalBackend returns a single string. Tool/JSON decoding happens in _process_response.
+                    return generated_text, True
+
+                elif isinstance(model, DemoBackend):
+                    generated_text = model.generate(
+                        messages=messages,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        tools=tools,
+                    )
                     return generated_text, True
 
 

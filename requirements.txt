@@ -3,6 +3,8 @@ pydantic>=2.7.0
 click==8.1.7
 fastapi
 uvicorn
+python-multipart
+pypdf
 transformers
 accelerate
 python-dotenv
@@ -10,6 +12,9 @@ chromadb
 llama_index==0.10.19
 llama_index_core==0.10.19
 numpy==1.24.3
+pyarrow==14.0.2
+datasets==2.19.2
+fsspec<=2024.2.0
 soundfile
 git+https://github.com/agiresearch/Cerebrum.git
 prompt_toolkit

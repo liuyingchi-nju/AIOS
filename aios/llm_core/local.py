@@ -5,6 +5,29 @@ import os
 
 from aios.config.config_manager import config
 
+
+class DemoBackend:
+    """Deterministic local backend for running the web workflow without a model service."""
+
+    def __init__(self, model_name: str = "demo-paper-assistant"):
+        self.model_name = model_name
+
+    def generate(self, messages, temperature=0.0, max_tokens=1000, tools=None, **kwargs):
+        prompt = messages[-1].get("content", "") if messages else ""
+        task_marker = "当前分析任务："
+        if task_marker in prompt:
+            task = prompt.split(task_marker, 1)[1].strip()
+            return (
+                f"本地演示模型已处理该步骤：{task}\n\n"
+                "当前结果用于验证网站、任务队列和状态轮询链路。"
+                "如需真实论文分析，请在 config.yaml 中切换到 Ollama 或云模型。"
+            )
+        return (
+            "本地演示模型已收到论文问答请求，任务链路运行正常。"
+            "当前未调用真实语言模型；如需完整分析结果，请配置 Ollama 或云模型 API。"
+        )
+
+
 class HfLocalBackend:
     """
     A backend class for loading and interacting with Hugging Face local models. 

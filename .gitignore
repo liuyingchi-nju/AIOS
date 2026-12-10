@@ -130,7 +130,7 @@ celerybeat.pid
 
 # Environments
 .env
-.venv
+.venv/
 env/
 venv/
 ENV/
@@ -221,3 +221,17 @@ Cerebrum/*
 
 # mem0
 /.mem0
+
+# Windows generated files
+Thumbs.db
+Desktop.ini
+*.lnk
+~$*.docx
+
+# Redis persistence
+dump.rdb
+appendonly.aof
+appendonlydir/
+
+# Local temporary files
+*.tmp

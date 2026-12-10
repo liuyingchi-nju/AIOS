@@ -1,5 +1,6 @@
 from typing_extensions import Literal
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, model_validator
 from typing import Optional, Dict, Any, Union
 from dotenv import load_dotenv
@@ -8,6 +9,11 @@ import json
 import logging
 import yaml
 import os
+
+# Avoid a slow remote cost-map fetch during startup. LiteLLM will use its
+# bundled local model metadata instead.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
 from datetime import datetime
 from pathlib import Path
 
@@ -23,6 +29,7 @@ from aios.syscall.syscall import useSysCall
 from aios.config.config_manager import config
 from aios.memory.context_injector import ContextInjector
 from aios.memory.conversation_extractor import ConversationExtractor
+from runtime.web_tasks import create_task_router
 
 from cerebrum.llm.apis import LLMQuery, LLMResponse
 
@@ -67,6 +74,7 @@ selected_llms = {
 }
 
 execute_request, SysCallWrapper, syscall_executor = useSysCall()
+app.include_router(create_task_router(execute_request), prefix="/api")
 
 # Configure the root logger
 logging.basicConfig(
@@ -841,6 +849,11 @@ async def update_config(request: Request):
             status_code=500,
             detail=f"Failed to update configuration: {str(e)}"
         )
+
+# Serve the lightweight web client after all API routes have been registered.
+WEB_CLIENT_DIR = Path(__file__).resolve().parent.parent / "web"
+if WEB_CLIENT_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=WEB_CLIENT_DIR, html=True), name="web")
 
 # Add a main function to run the app directly
 if __name__ == "__main__":

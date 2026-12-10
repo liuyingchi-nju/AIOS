@@ -15,20 +15,33 @@ import logging
 
 logging.getLogger('watchdog').setLevel(logging.ERROR)
 
+IGNORED_FILE_SUFFIXES = (
+    ".sqlite3",
+    ".sqlite3-journal",
+    ".sqlite3-wal",
+    ".sqlite3-shm",
+    ".pyc",
+)
+
+
+def is_ignored_file(path: str) -> bool:
+    return path.lower().endswith(IGNORED_FILE_SUFFIXES)
+
+
 class FileChangeHandler(FileSystemEventHandler):
     def __init__(self, lsfs_instance):
         self.lsfs = lsfs_instance
 
     def on_modified(self, event):
-        if not event.is_directory:
+        if not event.is_directory and not is_ignored_file(event.src_path):
             self.lsfs.handle_file_change(event.src_path, "modified")
 
     def on_created(self, event):
-        if not event.is_directory:
+        if not event.is_directory and not is_ignored_file(event.src_path):
             self.lsfs.handle_file_change(event.src_path, "created")
 
     def on_deleted(self, event):
-        if not event.is_directory:
+        if not event.is_directory and not is_ignored_file(event.src_path):
             self.lsfs.handle_file_change(event.src_path, "deleted")
 
 class LSFS:
@@ -44,7 +57,8 @@ class LSFS:
             host='localhost',
             port=6379,
             db=0,
-            decode_responses=True
+            decode_responses=True,
+            protocol=2,
         )
 
         # # Test Redis connection
@@ -84,6 +98,8 @@ class LSFS:
 
     def handle_file_change(self, file_path: str, change_type: str):
         # """Handle file changes with proper lock management."""
+        if is_ignored_file(file_path) or not os.path.exists(file_path):
+            return
         lock = self.get_file_lock(file_path)
         try:
             if lock.acquire(timeout=5):  # Add timeout to prevent deadlocks
@@ -92,7 +108,7 @@ class LSFS:
                     file_hash = self.get_file_hash(file_path)
 
                     if change_type in ["modified", "created"]:
-                        with open(file_path, 'r') as f:
+                        with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
                             content = f.read()
 
                         # Update vector DB
