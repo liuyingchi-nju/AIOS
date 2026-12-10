@@ -235,3 +235,7 @@ appendonlydir/
 
 # Local temporary files
 *.tmp
+
+# Legacy files that previously contained credentials
+web/agents/constants.ts
+src/llms/llm_config/.ipynb_checkpoints/
