@@ -186,7 +186,8 @@ def initialize_llm_cores(config: dict) -> Any:
         llms = useCore(
             llm_configs=llm_configs,
             log_mode=log_mode,
-            use_context_manager=use_context_manager
+            use_context_manager=use_context_manager,
+            rate_limit=config.get("rate_limit"),
         )
         
         if llms:
@@ -404,6 +405,10 @@ _ensure_initialized()
 
 def restart_kernel():
     """Restart kernel service and reload configuration"""
+    active_llm = active_components.get("llms") if active_components else None
+    configured_limit = config.get_llms_config().get("rate_limit") or {}
+    if getattr(active_llm, "rate_limiter", None) is not None or configured_limit.get("enabled"):
+        raise RuntimeError("Restart the AIOS process to change model quota settings")
     try:
         # Clean up existing components
         # for component in ["llms", "memory", "storage", "tool"]:

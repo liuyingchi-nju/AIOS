@@ -3,6 +3,7 @@
 # chunk of processor time
 
 from .base import BaseScheduler
+from .quota_dispatch import process_quota_requests
 
 # allows for memory to be shared safely between threads
 from queue import Queue, Empty
@@ -175,10 +176,16 @@ class RRScheduler(BaseScheduler):
             # }
             ```
         """
+        if self.llm.rate_limiter is not None:
+            process_quota_requests(
+                self.llm, self.get_llm_syscall, lambda: self.active, time_slice=self.time_slice,
+            )
+            return
+
         while self.active:
             try:
                 llm_syscall = self.get_llm_syscall()
-                self._execute_batch_syscalls(llm_syscall, self.llm.execute_llm_syscalls, "LLM")
+                self._execute_batch_syscalls([llm_syscall], self.llm.execute_llm_syscalls, "LLM")
             except Empty:
                 pass
 

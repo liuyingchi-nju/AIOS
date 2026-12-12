@@ -70,6 +70,25 @@ llms:
   log_mode: "console" # choose from [console, file]
   use_context_manager: false
 
+  # Assign quota_group: shared_account on each HTTP model using this quota.
+  rate_limit:
+    enabled: false
+    max_batch_workers: 8
+    wait_timeout_seconds: 180
+    request_timeout_seconds: 30
+    retry:
+      max_retries: 2
+      base_delay_seconds: 1
+      max_delay_seconds: 30
+    groups:
+      shared_account:
+        rpm: 20
+        tpm: 300000
+        request_burst: 4
+        token_burst: 150000
+        max_concurrency: 4
+        rolling_window: true
+
 memory:
   log_mode: "console" # choose from [console, file]
   provider: "in-house"  # Options: in-house, mem0, zep

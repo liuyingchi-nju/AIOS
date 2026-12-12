@@ -18,6 +18,7 @@ from aios.llm_core.adapter import LLMAdapter
 from aios.tool.manager import ToolManager
 
 from .base import BaseScheduler
+from .quota_dispatch import process_quota_requests
 
 from queue import Empty
 
@@ -217,6 +218,10 @@ class FIFOScheduler(BaseScheduler):
             # Calls self.llm.execute_batch_llm_syscall(Batch)
             ```
         """
+        if self.llm.rate_limiter is not None:
+            process_quota_requests(self.llm, self.get_llm_syscall, lambda: self.active)
+            return
+
         while self.active:
             time.sleep(self.batch_interval)
 
