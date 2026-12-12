@@ -704,6 +704,21 @@ class SyscallExecutor:
 
     def execute_request(self, agent_name: str, query: Any) -> Dict[str, Any]:
         """
+        统一入口（带 Checkpoint 守卫）。
+
+        每个 syscall 都会先写「意图记录」（PENDING），成功返回后写「结果记录」
+        （DONE），失败则标记 NEED_CONFIRM。这样服务重启后可以从最后一个已完成
+        步骤继续，且不会重复产生副作用。详见 aios/checkpoint/。
+        """
+        from aios.checkpoint.integration import run_guarded
+        return run_guarded(
+            agent_name,
+            query,
+            lambda: self._execute_request_inner(agent_name, query),
+        )
+
+    def _execute_request_inner(self, agent_name: str, query: Any) -> Dict[str, Any]:
+        """
         Execute a request based on its type.
         
         Args:

@@ -23,6 +23,7 @@ from aios.hooks.utils.validate import validate
 from aios.hooks.stores import queue as QueueStore, processes as ProcessStore
 from aios.scheduler.fifo_scheduler import FIFOScheduler
 from aios.scheduler.rr_scheduler import RRScheduler
+from aios.scheduler.mlfq_scheduler import MLFQScheduler
 
 
 @validate(SchedulerParams)
@@ -199,3 +200,58 @@ def rr_scheduler_nonblock(params: SchedulerParams):
     scheduler = RRScheduler(**params.model_dump())
 
     return scheduler
+
+@validate(SchedulerParams)
+def mlfq_scheduler_nonblock(params: SchedulerParams):
+    """
+    返回一个多级反馈队列（MLFQ）调度器实例（不启动）。
+
+    调度策略：交互/批量/长任务三级队列 + 时间片降级 + 老化提升 +
+    长任务保留份额，详见 aios/scheduler/mlfq_scheduler.py。
+    """
+    if params.get_llm_syscall is None:
+        from aios.hooks.stores._global import global_llm_req_queue_get_message
+        params.get_llm_syscall = global_llm_req_queue_get_message
+
+    if params.get_memory_syscall is None:
+        from aios.hooks.stores._global import global_memory_req_queue_get_message
+        params.get_memory_syscall = global_memory_req_queue_get_message
+
+    if params.get_storage_syscall is None:
+        from aios.hooks.stores._global import global_storage_req_queue_get_message
+        params.get_storage_syscall = global_storage_req_queue_get_message
+
+    if params.get_tool_syscall is None:
+        from aios.hooks.stores._global import global_tool_req_queue_get_message
+        params.get_tool_syscall = global_tool_req_queue_get_message
+
+    scheduler = MLFQScheduler(**params.model_dump())
+    return scheduler
+
+
+@contextmanager
+@validate(SchedulerParams)
+def mlfq_scheduler(params: SchedulerParams):
+    """上下文管理器形式的 MLFQ 调度器。"""
+    if params.get_llm_syscall is None:
+        from aios.hooks.stores._global import global_llm_req_queue_get_message
+        params.get_llm_syscall = global_llm_req_queue_get_message
+
+    if params.get_memory_syscall is None:
+        from aios.hooks.stores._global import global_memory_req_queue_get_message
+        params.get_memory_syscall = global_memory_req_queue_get_message
+
+    if params.get_storage_syscall is None:
+        from aios.hooks.stores._global import global_storage_req_queue_get_message
+        params.get_storage_syscall = global_storage_req_queue_get_message
+
+    if params.get_tool_syscall is None:
+        from aios.hooks.stores._global import global_tool_req_queue_get_message
+        params.get_tool_syscall = global_tool_req_queue_get_message
+
+    scheduler = MLFQScheduler(**params.model_dump())
+    scheduler.start()
+    try:
+        yield scheduler
+    finally:
+        scheduler.stop()
