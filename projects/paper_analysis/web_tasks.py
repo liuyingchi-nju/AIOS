@@ -256,6 +256,7 @@ def _response_text(result: Any) -> str:
 
 
 def _run_llm(execute_request: Callable, prompt: str, mode: str) -> str:
+    output_budget = 10_000 if mode == "quick" else 1_000
     query = LLMQuery(
         messages=[
             {
@@ -269,7 +270,12 @@ def _run_llm(execute_request: Callable, prompt: str, mode: str) -> str:
         ],
         action_type="chat",
         message_return_type="text",
+        max_new_tokens=output_budget,
     )
+    if mode == "deep":
+        # Cerebrum requires an integer during validation. Clearing it after
+        # construction tells the adapter to omit max_tokens from the request.
+        query.max_new_tokens = None
     with checkpoint_at_workflow_boundary():
         return _response_text(execute_request(f"paper_web_{mode}", query))
 

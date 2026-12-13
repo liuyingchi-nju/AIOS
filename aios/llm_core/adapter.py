@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 from openai import OpenAI, APIError, RateLimitError, AuthenticationError, BadRequestError, APITimeoutError, APIConnectionError
 
+DEFAULT_UNBOUNDED_OUTPUT_BUDGET = 10_000
+
 
 def _resolve_env_reference(value: Optional[str]) -> Optional[str]:
     """Resolve a non-secret config reference such as ``os.environ/NAME``."""
@@ -707,7 +709,11 @@ class LLMAdapter:
         query = syscall.query
         if not isinstance(query.messages, list) or not query.messages:
             raise ValueError("Syscall query must contain a non-empty list of messages.")
-        max_tokens = query.max_new_tokens if query.max_new_tokens is not None else 1000
+        max_tokens = (
+            query.max_new_tokens
+            if query.max_new_tokens is not None
+            else DEFAULT_UNBOUNDED_OUTPUT_BUDGET
+        )
         if type(max_tokens) is not int or max_tokens < 1:
             raise ValueError("max_new_tokens must be a positive integer")
         messages = query.messages
@@ -804,7 +810,7 @@ class LLMAdapter:
                 message_return_type = llm_syscall.query.message_return_type
                 response_format = llm_syscall.query.response_format
                 temperature = llm_syscall.query.temperature if llm_syscall.query.temperature is not None else 1.0 # Default temp if not set
-                max_tokens = llm_syscall.query.max_new_tokens if llm_syscall.query.max_new_tokens is not None else 1000 # Default max tokens
+                max_tokens = llm_syscall.query.max_new_tokens
 
                 # Basic validation
                 if not messages or not isinstance(messages, list):
@@ -914,7 +920,7 @@ class LLMAdapter:
         message_return_type: Optional[str] = "text",
         response_format: Optional[Dict[str, Dict]] = None,
         temperature: float = 1.0,
-        max_tokens: int = 1000,
+        max_tokens: Optional[int] = 1000,
         managed: bool = False,
     ) -> tuple[Union[str, List, Dict], bool]: # Return type depends on success/tool use
         """
@@ -960,7 +966,11 @@ class LLMAdapter:
                     message_return_type=message_return_type,
                     response_format=response_format,
                     temperature=temperature,
-                    max_tokens=max_tokens,
+                    max_tokens=(
+                        max_tokens
+                        if max_tokens is not None
+                        else DEFAULT_UNBOUNDED_OUTPUT_BUDGET
+                    ),
                     api_base=api_base,
                     request_timeout=self.request_timeout_seconds if managed else None,
                 )
@@ -975,8 +985,9 @@ class LLMAdapter:
                 completion_kwargs = {
                     "messages": messages,
                     "temperature": temperature,
-                    "max_tokens": max_tokens
                 }
+                if max_tokens is not None:
+                    completion_kwargs["max_tokens"] = max_tokens
 
                 # Add tools if provided (use processed tool names)
                 if tools:
@@ -1062,6 +1073,9 @@ class LLMAdapter:
                     completion_kwargs.pop("tools", None)
                     completion_kwargs.pop("tool_choice", None)
                     completion_kwargs.pop("response_format", None)
+                    completion_kwargs.setdefault(
+                        "max_tokens", DEFAULT_UNBOUNDED_OUTPUT_BUDGET
+                    )
                     
                     # HfLocalBackend generate might raise its own errors
                     generated_text = model.generate(**completion_kwargs)
@@ -1073,7 +1087,11 @@ class LLMAdapter:
                     generated_text = model.generate(
                         messages=messages,
                         temperature=temperature,
-                        max_tokens=max_tokens,
+                        max_tokens=(
+                            max_tokens
+                            if max_tokens is not None
+                            else DEFAULT_UNBOUNDED_OUTPUT_BUDGET
+                        ),
                         tools=tools,
                     )
                     return generated_text, True
