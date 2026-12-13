@@ -8,7 +8,7 @@ from cerebrum.llm.apis import LLMQuery, LLMResponse
 import json
 from math import isfinite
 from .utils import merge_messages_with_tools, merge_messages_with_response_format, slash_to_double_underscore, double_underscore_to_slash, decode_litellm_tool_calls, decode_hf_tool_calls
-from typing import Dict, Optional, Any, List, Union
+from typing import Callable, Dict, Optional, Any, List, Union
 import time
 import re
 import os
@@ -31,6 +31,20 @@ logger = logging.getLogger(__name__)
 from openai import OpenAI, APIError, RateLimitError, AuthenticationError, BadRequestError, APITimeoutError, APIConnectionError
 
 DEFAULT_UNBOUNDED_OUTPUT_BUDGET = 10_000
+
+
+def _consume_stream(response: Any, callback: Callable[[str], Any]) -> str:
+    parts: List[str] = []
+    for chunk in response:
+        choices = getattr(chunk, "choices", None) or []
+        if not choices:
+            continue
+        delta = getattr(choices[0], "delta", None)
+        content = getattr(delta, "content", None) if delta is not None else None
+        if content:
+            parts.append(content)
+            callback(content)
+    return "".join(parts)
 
 
 def _resolve_env_reference(value: Optional[str]) -> Optional[str]:
@@ -947,6 +961,11 @@ class LLMAdapter:
         """
         start_time = time.time()
         logger.debug(f"[{model_name}] Getting model response. Tools: {'Yes' if tools else 'No'}, Type: {message_return_type}, Temp: {temperature}, MaxTokens: {max_tokens}")
+        stream_callback = getattr(
+            getattr(llm_syscall, "query", None),
+            "_stream_callback",
+            None,
+        )
 
         try:
             # --- Context Management Handling ---
@@ -1020,6 +1039,14 @@ class LLMAdapter:
                     logger.debug(f"[{model_name}] Calling litellm.completion for model: {model}")
                     import litellm
 
+                    if stream_callback is not None and not tools:
+                        response = litellm.completion(
+                            model=model,
+                            **completion_kwargs,
+                            stream=True,
+                        )
+                        return _consume_stream(response, stream_callback), True
+
                     # LiteLLM raises specific exceptions on failure
                     response = litellm.completion(model=model, **completion_kwargs)
                     logger.debug(f"[{model_name}] LiteLLM response received.")
@@ -1044,6 +1071,14 @@ class LLMAdapter:
                     # OpenAI client raises specific exceptions
                     if managed:
                         model = model.with_options(max_retries=0, timeout=self.request_timeout_seconds)
+                    if stream_callback is not None and not tools:
+                        response = model.chat.completions.create(
+                            model=model_name,
+                            **completion_kwargs,
+                            stream=True,
+                        )
+                        return _consume_stream(response, stream_callback), True
+
                     response = model.chat.completions.create(
                         model=model_name, # Pass the specific model name if needed by the endpoint
                         **completion_kwargs

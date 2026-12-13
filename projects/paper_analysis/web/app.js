@@ -29,6 +29,7 @@ const RECENT_KEY = "aios-paper-analysis-tasks";
 let activeTask = null;
 let activeMessage = null;
 let pollTimer = null;
+let taskStream = null;
 let selectedFile = null;
 
 function setFormMessage(message, type = "") {
@@ -119,11 +120,20 @@ function renderMarkdown(container, source) {
       continue;
     }
 
-    const heading = line.match(/^(#{1,4})\s+(.+)$/);
+    const heading = line.match(/^(#{1,6})\s+(.+)$/);
     if (heading) {
-      const element = document.createElement(`h${Math.min(6, heading[1].length + 2)}`);
-      appendInlineMarkdown(element, heading[2]);
+      const element = document.createElement(`h${heading[1].length}`);
+      appendInlineMarkdown(
+        element,
+        heading[2].replace(/\s+#+\s*$/, "").trim(),
+      );
       container.append(element);
+      index += 1;
+      continue;
+    }
+
+    if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
+      container.append(document.createElement("hr"));
       index += 1;
       continue;
     }
@@ -210,7 +220,7 @@ function renderMarkdown(container, source) {
     while (
       index < lines.length &&
       lines[index].trim() &&
-      !/^(#{1,4}\s+|[-*]\s+|\d+\.\s+|>\s*|```)/.test(lines[index].trim())
+      !/^(#{1,6}\s+|[-*]\s+|\d+\.\s+|>\s*|```|\s{0,3}([-*_])(?:\s*\1){2,}\s*$)/.test(lines[index].trim())
     ) {
       paragraphLines.push(lines[index]);
       index += 1;
@@ -221,9 +231,15 @@ function renderMarkdown(container, source) {
   }
 }
 
-function scrollMessages() {
+function scrollMessages(force = true) {
   requestAnimationFrame(() => {
-    messageScroll.scrollTop = messageScroll.scrollHeight;
+    const distanceFromBottom =
+      messageScroll.scrollHeight -
+      messageScroll.scrollTop -
+      messageScroll.clientHeight;
+    if (force || distanceFromBottom < 140) {
+      messageScroll.scrollTop = messageScroll.scrollHeight;
+    }
   });
 }
 
@@ -296,9 +312,16 @@ function updateMessageAttachment(article, filename, fileUrl) {
   current.replaceWith(createAttachment(filename, fileUrl));
 }
 
-function updateAssistantMessage(article, text, statusText = "") {
+function updateAssistantMessage(
+  article,
+  text,
+  statusText = "",
+  forceScroll = true,
+) {
   if (!article) return;
   const body = article.querySelector(".message-body");
+  const signature = `${text}\u0000${statusText}`;
+  if (article.dataset.messageSignature === signature) return;
   renderMarkdown(body, text);
   let status = article.querySelector(".message-status");
   if (!status) {
@@ -308,7 +331,8 @@ function updateAssistantMessage(article, text, statusText = "") {
   }
   status.textContent = statusText;
   status.hidden = !statusText;
-  scrollMessages();
+  article.dataset.messageSignature = signature;
+  scrollMessages(forceScroll);
 }
 
 function readRecent() {
@@ -368,6 +392,26 @@ function resultFrom(payload) {
     payload.error ??
     "";
   return typeof value === "string" ? value : JSON.stringify(value, null, 2);
+}
+
+function partialResultFrom(task) {
+  const sections = Array.isArray(task.partial_sections)
+    ? task.partial_sections
+    : [];
+  return sections
+    .map((section) => {
+      const content = String(section.content || "").trimEnd();
+      const placeholder =
+        section.status === "running"
+          ? "正在生成…"
+          : section.status === "pending"
+            ? "等待生成…"
+            : "";
+      if (!content && !placeholder) return "";
+      return `## ${section.title || `步骤 ${section.index + 1}`}\n${content || placeholder}`;
+    })
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 function formatDate(value) {
@@ -433,11 +477,17 @@ function renderTask(task) {
         "",
       );
     } else {
-      updateAssistantMessage(
-        activeMessage,
-        "正在分析论文内容…",
-        `${task.current_step || "执行中"} · ${progress}%`,
-      );
+      if ((task.mode || activeTask?.mode) === "deep") {
+        updateAssistantMessage(activeMessage, "分析中...", "", false);
+      } else {
+        const partial = partialResultFrom(task);
+        updateAssistantMessage(
+          activeMessage,
+          partial || "正在分析论文内容…",
+          `${task.current_step || "执行中"} · ${progress}%`,
+          false,
+        );
+      }
     }
   }
 }
@@ -512,6 +562,7 @@ function conversationChain(task) {
 
 function restoreTaskConversation(task) {
   clearTimeout(pollTimer);
+  closeTaskStream();
   messageList.replaceChildren();
   activeMessage = null;
 
@@ -545,7 +596,12 @@ function restoreTaskConversation(task) {
 
 async function openTask(task) {
   restoreTaskConversation(task);
-  await pollTask(task.id);
+  const state = taskStateFrom(task);
+  if (state === "queued" || state === "running") {
+    startTaskStream(task.id);
+  } else {
+    await pollTask(task.id);
+  }
 }
 
 function setSelectedFile(file) {
@@ -640,7 +696,7 @@ async function submitTask(event) {
     setSelectedFile(null);
     paperText.value = "";
     paperTextWrap.hidden = true;
-    await pollTask(id);
+    startTaskStream(id);
   } catch (error) {
     updateAssistantMessage(activeMessage, error.message || "无法连接到分析服务。");
     setFormMessage(error.message || "无法连接到分析服务。", "error");
@@ -663,7 +719,7 @@ resumeButton.addEventListener("click", async () => {
       const body = await response.json().catch(() => ({}));
       throw new Error(body.detail || "无法恢复任务。");
     }
-    if (activeTask?.id === id) await pollTask(id);
+    if (activeTask?.id === id) startTaskStream(id);
   } catch (error) {
     if (activeTask?.id === id) taskMessage.textContent = error.message;
   } finally {
@@ -695,6 +751,57 @@ async function pollTask(id) {
     taskStatus.className = "status-badge failed";
     taskStatus.textContent = "连接异常";
   }
+}
+
+function closeTaskStream() {
+  if (taskStream) {
+    taskStream.close();
+    taskStream = null;
+  }
+}
+
+function startTaskStream(id) {
+  closeTaskStream();
+  clearTimeout(pollTimer);
+  if (!window.EventSource) {
+    pollTask(id);
+    return;
+  }
+
+  const stream = new EventSource(
+    `/api/tasks/${encodeURIComponent(id)}/events`,
+  );
+  taskStream = stream;
+
+  stream.onmessage = (event) => {
+    if (activeTask?.id !== id) {
+      closeTaskStream();
+      return;
+    }
+    try {
+      const payload = JSON.parse(event.data);
+      const task = { ...activeTask, ...payload, id };
+      renderTask(task);
+      updateSavedTask(task);
+      const state = taskStateFrom(task);
+      if (state === "completed" || state === "failed" || state === "interrupted") {
+        closeTaskStream();
+      }
+    } catch {
+      closeTaskStream();
+      pollTask(id);
+    }
+  };
+
+  stream.onerror = () => {
+    closeTaskStream();
+    if (
+      activeTask?.id === id &&
+      ["queued", "running"].includes(taskStateFrom(activeTask))
+    ) {
+      pollTask(id);
+    }
+  };
 }
 
 async function checkServer() {
@@ -735,6 +842,7 @@ clearRecent.addEventListener("click", () => {
 
 clearConversation.addEventListener("click", () => {
   clearTimeout(pollTimer);
+  closeTaskStream();
   activeTask = null;
   activeMessage = null;
   questionInput.value = "";

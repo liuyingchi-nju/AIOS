@@ -1,14 +1,16 @@
+import asyncio
 import io
 import json
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pypdf import PdfReader
 
 from cerebrum.llm.apis import LLMQuery
@@ -19,6 +21,7 @@ from aios.checkpoint.manager import CheckpointManager
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_PAPER_CHARS = 30_000
+DEEP_ANALYSIS_MAX_WORKERS = 8
 UPLOAD_DIR = Path(__file__).resolve().parents[2] / "proc" / "paper_uploads"
 
 
@@ -166,6 +169,9 @@ class WebTaskStore:
             "message": "任务正在等待执行。",
             "result": "",
             "error": "",
+            "partial_sections": [],
+            "completed_sections": 0,
+            "event_version": 0,
             "created_at": now,
             "updated_at": now,
         }
@@ -204,8 +210,90 @@ class WebTaskStore:
             if task is None:
                 return
             task.update(changes)
+            task["event_version"] = int(task.get("event_version", 0)) + 1
             task["updated_at"] = datetime.now(timezone.utc).isoformat()
             self._save_locked()
+
+    def prepare_sections(
+        self,
+        task_id: str,
+        titles: list[str],
+        restored_answers: list[str] | None = None,
+    ):
+        restored = list(restored_answers or ())
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return
+            sections = []
+            for index, title in enumerate(titles):
+                content = restored[index] if index < len(restored) else ""
+                sections.append(
+                    {
+                        "index": index,
+                        "title": title,
+                        "status": "done" if content else "pending",
+                        "content": content,
+                        "error": "",
+                    }
+                )
+            completed = sum(1 for section in sections if section["status"] == "done")
+            task["partial_sections"] = sections
+            task["completed_sections"] = completed
+            task["event_version"] = int(task.get("event_version", 0)) + 1
+            self._save_locked()
+
+    def start_section(self, task_id: str, index: int):
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return
+            sections = task.get("partial_sections", [])
+            if 0 <= index < len(sections):
+                sections[index]["status"] = "running"
+                task["event_version"] = int(task.get("event_version", 0)) + 1
+
+    def append_section(self, task_id: str, index: int, delta: str):
+        if not delta:
+            return
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return
+            sections = task.get("partial_sections", [])
+            if 0 <= index < len(sections):
+                section = sections[index]
+                section["status"] = "running"
+                section["content"] = str(section.get("content", "")) + delta
+                task["event_version"] = int(task.get("event_version", 0)) + 1
+
+    def complete_section(self, task_id: str, index: int, content: str):
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return
+            sections = task.get("partial_sections", [])
+            if not (0 <= index < len(sections)):
+                return
+            sections[index].update(status="done", content=content, error="")
+            completed = sum(1 for section in sections if section["status"] == "done")
+            task["completed_sections"] = completed
+            task["progress"] = 15 + int(75 * completed / max(1, len(sections)))
+            task["current_step"] = "并行分析"
+            task["message"] = f"已完成 {completed}/{len(sections)} 个分析步骤"
+            task["event_version"] = int(task.get("event_version", 0)) + 1
+            self._save_locked()
+
+    def fail_section(self, task_id: str, index: int, error: str):
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return
+            sections = task.get("partial_sections", [])
+            if 0 <= index < len(sections):
+                sections[index].update(status="failed", error=str(error))
+                task["event_version"] = int(task.get("event_version", 0)) + 1
+                self._save_locked()
 
     def get(self, task_id: str, include_private: bool = False):
         with self._lock:
@@ -213,6 +301,11 @@ class WebTaskStore:
             if task is None:
                 return None
             data = dict(task)
+            data["partial_sections"] = [
+                dict(section)
+                for section in task.get("partial_sections", [])
+            ]
+            data["history"] = list(task.get("history", []))
         if not include_private:
             return _public_task(data)
         return data
@@ -255,7 +348,12 @@ def _response_text(result: Any) -> str:
     return str(response)
 
 
-def _run_llm(execute_request: Callable, prompt: str, mode: str) -> str:
+def _run_llm(
+    execute_request: Callable,
+    prompt: str,
+    mode: str,
+    stream_callback: Callable[[str], Any] | None = None,
+) -> str:
     output_budget = 10_000 if mode == "quick" else 1_000
     query = LLMQuery(
         messages=[
@@ -276,6 +374,8 @@ def _run_llm(execute_request: Callable, prompt: str, mode: str) -> str:
         # Cerebrum requires an integer during validation. Clearing it after
         # construction tells the adapter to omit max_tokens from the request.
         query.max_new_tokens = None
+    if stream_callback is not None:
+        query._stream_callback = stream_callback
     with checkpoint_at_workflow_boundary():
         return _response_text(execute_request(f"paper_web_{mode}", query))
 
@@ -315,13 +415,23 @@ def _process_task(
             f"{history_text}\n\n用户当前问题：\n{question}"
         )
         if mode == "quick":
+            store.prepare_sections(task_id, ["回答"], [])
+            store.start_section(task_id, 0)
             store.update(
                 task_id,
                 progress=55,
                 current_step="生成回答",
                 message="模型正在回答问题。",
             )
-            answer = _run_llm(execute_request, context, mode)
+            answer = _run_llm(
+                execute_request,
+                context,
+                mode,
+                stream_callback=lambda delta: store.append_section(
+                    task_id, 0, delta
+                ),
+            )
+            store.complete_section(task_id, 0, answer)
         else:
             steps = [
                 ("摘要与研究问题", "概括论文的研究问题、核心观点和主要结论。"),
@@ -335,21 +445,73 @@ def _process_task(
             ]
             answers = list(restored_answers or ())
             manager = store.checkpoint
-            for index in range(len(answers), len(steps)):
-                title, instruction = steps[index]
-                store.update(
-                    task_id,
-                    progress=15 + int(75 * index / len(steps)),
-                    current_step=title,
-                    message=f"正在分析：{title}",
-                )
+
+            store.prepare_sections(
+                task_id,
+                [title for title, _ in steps],
+                answers,
+            )
+
+            def run_step(index: int, title: str, instruction: str) -> str:
+                store.start_section(task_id, index)
                 prompt = f"{context}\n\n当前分析任务：{instruction}"
+                record = None
                 if manager:
                     record = manager.begin_step(task_id, index + 1, "LLM", title, prompt)
-                answer = _run_llm(execute_request, prompt, mode)
-                if manager:
-                    manager.commit_step(task_id, record, answer)
-                answers.append(answer)
+                try:
+                    answer = _run_llm(
+                        execute_request,
+                        prompt,
+                        mode,
+                        stream_callback=lambda delta: store.append_section(
+                            task_id, index, delta
+                        ),
+                    )
+                    if manager:
+                        manager.commit_step(task_id, record, answer)
+                    store.complete_section(task_id, index, answer)
+                    return answer
+                except Exception as exc:
+                    store.fail_section(task_id, index, str(exc))
+                    raise
+
+            pending = list(range(len(answers), len(steps)))
+            if pending:
+                store.update(
+                    task_id,
+                    progress=15 + int(75 * len(answers) / len(steps)),
+                    current_step="深度分析",
+                    message=f"正在执行深度分析",
+                )
+                errors = []
+                max_workers = min(DEEP_ANALYSIS_MAX_WORKERS, len(pending))
+                with ThreadPoolExecutor(
+                    max_workers=max_workers,
+                    thread_name_prefix=f"PaperDeep-{task_id}",
+                ) as pool:
+                    futures = {
+                        pool.submit(
+                            run_step,
+                            index,
+                            steps[index][0],
+                            steps[index][1],
+                        ): index
+                        for index in pending
+                    }
+                    for future in as_completed(futures):
+                        index = futures[future]
+                        try:
+                            answer = future.result()
+                            while len(answers) <= index:
+                                answers.append("")
+                            answers[index] = answer
+                        except Exception as exc:
+                            errors.append((index, exc))
+                if errors:
+                    failed_index, error = errors[0]
+                    raise RuntimeError(
+                        f"步骤“{steps[failed_index][0]}”执行失败：{error}"
+                    ) from error
             answer = "\n\n".join(
                 f"## {title}\n{answer}" for (title, _), answer in zip(steps, answers)
             )
@@ -510,5 +672,33 @@ def create_task_router(execute_request: Callable, checkpoint=None) -> APIRouter:
         if task is None:
             raise HTTPException(status_code=404, detail="任务不存在")
         return task
+
+    @router.get("/tasks/{task_id}/events")
+    async def stream_task_events(task_id: str):
+        if store.get(task_id) is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+
+        async def events():
+            last_payload = None
+            while True:
+                task = store.get(task_id)
+                if task is None:
+                    break
+                payload = json.dumps(task, ensure_ascii=False)
+                if payload != last_payload:
+                    last_payload = payload
+                    yield f"data: {payload}\n\n"
+                if task.get("status") in {"completed", "failed", "interrupted"}:
+                    break
+                await asyncio.sleep(0.15)
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     return router

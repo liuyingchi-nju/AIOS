@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from aios.llm_core.adapter import LLMAdapter
+from aios.llm_core.adapter import LLMAdapter, _consume_stream
 
 
 def _adapter():
@@ -53,3 +53,24 @@ def test_explicit_max_tokens_is_forwarded():
         )
 
     assert completion.call_args.kwargs["max_tokens"] == 10_000
+
+
+def test_streaming_chunks_are_forwarded_and_joined():
+    chunks = [
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(delta=SimpleNamespace(content="第一段"))
+            ]
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(delta=SimpleNamespace(content="，第二段"))
+            ]
+        ),
+    ]
+    received = []
+
+    text = _consume_stream(chunks, received.append)
+
+    assert text == "第一段，第二段"
+    assert received == ["第一段", "，第二段"]
