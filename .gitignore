@@ -8,6 +8,7 @@ context_restoration
 .pytest_cache
 .env
 .env.proxy
+.env.proxy.example
 temp/
 pyopenagi/environments/
 deplogs.txt
@@ -229,6 +230,8 @@ Thumbs.db
 Desktop.ini
 *.lnk
 ~$*.docx
+~$*.pptx
+~$*.xlsx
 
 # Redis persistence
 dump.rdb
@@ -237,6 +240,9 @@ appendonlydir/
 
 # Local temporary files
 *.tmp
+
+# Generated presentation working assets
+/output_deck_assets/
 
 # Legacy files that previously contained credentials
 web/agents/constants.ts

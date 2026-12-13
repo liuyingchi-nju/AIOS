@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1200" viewBox="0 0 2000 1200">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#111111"/>
+    </marker>
+    <marker id="arrowS" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 10 0 L 0 5 L 10 10 z" fill="#111111"/>
+    </marker>
+    <style>
+      text { font-family: "Microsoft YaHei", "Arial", sans-serif; fill: #111111; }
+      .layer-title { font-size: 38px; font-weight: 700; }
+      .block-title { font-size: 29px; font-weight: 700; }
+      .block-sub { font-size: 20px; }
+      .small { font-size: 18px; }
+      .tiny { font-size: 16px; }
+      .layer-label { font-size: 28px; font-weight: 600; }
+      .box { stroke: #111111; stroke-width: 2.5; }
+      .dash { stroke: #111111; stroke-width: 3; stroke-dasharray: 14 12; }
+      .wire { stroke: #111111; stroke-width: 3; fill: none; marker-end: url(#arrow); marker-start: url(#arrowS); }
+      .wire-one { stroke: #111111; stroke-width: 3; fill: none; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <!-- Application layer -->
+  <rect x="20" y="20" width="1960" height="190" rx="8" fill="#E2EDD8" stroke="#111111" stroke-width="3"/>
+  <text x="46" y="66" class="layer-title">论文分析应用 / Paper Analysis Application</text>
+
+  <rect x="420" y="90" width="430" height="94" rx="10" fill="#FFFFFF" class="box"/>
+  <text x="635" y="130" text-anchor="middle" class="block-title">论文上传与提问</text>
+  <text x="635" y="160" text-anchor="middle" class="block-sub">PDF / 摘要 / 快速问答</text>
+
+  <rect x="885" y="90" width="430" height="94" rx="10" fill="#FFFFFF" class="box"/>
+  <text x="1100" y="130" text-anchor="middle" class="block-title">深度分析任务</text>
+  <text x="1100" y="160" text-anchor="middle" class="block-sub">8 步骤 / 进度 / 结果</text>
+
+  <rect x="1350" y="90" width="430" height="94" rx="10" fill="#FFFFFF" class="box"/>
+  <text x="1565" y="130" text-anchor="middle" class="block-title">任务历史与恢复</text>
+  <text x="1565" y="160" text-anchor="middle" class="block-sub">重开 / 追问 / 文件预览</text>
+
+  <text x="1740" y="202" text-anchor="end" class="layer-label">Application Layer / 应用层</text>
+  <line x1="20" y1="225" x2="1980" y2="225" class="dash"/>
+
+  <!-- Runtime and kernel layer -->
+  <rect x="20" y="240" width="1960" height="620" rx="8" fill="#EEF1F3" stroke="#111111" stroke-width="3"/>
+
+  <!-- Host runtime -->
+  <rect x="42" y="305" width="300" height="515" rx="8" fill="#F6F6F5" class="box"/>
+  <text x="192" y="350" text-anchor="middle" class="block-title">Host Runtime</text>
+  <rect x="68" y="392" width="248" height="72" rx="10" fill="#FFFFFF" class="box"/>
+  <text x="192" y="437" text-anchor="middle" class="block-title">FastAPI 进程</text>
+  <rect x="68" y="493" width="248" height="72" rx="10" fill="#FFFFFF" class="box"/>
+  <text x="192" y="538" text-anchor="middle" class="block-title">后台任务线程</text>
+  <rect x="68" y="594" width="248" height="72" rx="10" fill="#FFFFFF" class="box"/>
+  <text x="192" y="639" text-anchor="middle" class="block-title">本地文件系统</text>
+  <rect x="68" y="695" width="248" height="72" rx="10" fill="#FFFFFF" class="box"/>
+  <text x="192" y="740" text-anchor="middle" class="block-title">健康与退出清理</text>
+
+  <!-- SDK / gateway bridge -->
+  <rect x="510" y="255" width="760" height="92" rx="8" fill="#AFD0E6" class="box"/>
+  <text x="890" y="294" text-anchor="middle" class="block-title">FastAPI Task Gateway / AIOS-Agent SDK</text>
+  <text x="890" y="325" text-anchor="middle" class="small">任务提交 · 状态轮询 · 结果读取 · 恢复控制</text>
+
+  <line x1="890" y1="210" x2="890" y2="255" class="wire"/>
+  <text x="918" y="237" class="small">任务请求与状态查询</text>
+
+  <!-- AIOS kernel -->
+  <rect x="372" y="370" width="1578" height="450" rx="8" fill="#DCEAF6" class="box"/>
+  <text x="1161" y="414" text-anchor="middle" class="layer-title">AIOS Kernel</text>
+
+  <line x1="890" y1="347" x2="890" y2="435" class="wire-one"/>
+
+  <rect x="418" y="438" width="1484" height="72" rx="8" fill="#C8B7DD" class="box"/>
+  <text x="1160" y="484" text-anchor="middle" class="block-title">AIOS System Call / 统一执行链</text>
+
+  <!-- Kernel component row -->
+  <g>
+    <rect x="430" y="557" width="170" height="126" rx="12" fill="#F4DEDF" class="box"/>
+    <text x="515" y="603" text-anchor="middle" class="block-title">LLM Core</text>
+    <text x="515" y="638" text-anchor="middle" class="block-sub">模型调用</text>
+    <line x1="515" y1="510" x2="515" y2="557" class="wire"/>
+
+    <rect x="632" y="557" width="170" height="126" rx="12" fill="#DCE9D3" class="box"/>
+    <text x="717" y="603" text-anchor="middle" class="block-title">配额准入</text>
+    <text x="717" y="638" text-anchor="middle" class="block-sub">RPM / TPM / 并发</text>
+    <line x1="717" y1="510" x2="717" y2="557" class="wire"/>
+
+    <rect x="834" y="557" width="170" height="126" rx="12" fill="#DCE9D3" class="box"/>
+    <text x="919" y="603" text-anchor="middle" class="block-title">MLFQ</text>
+    <text x="919" y="638" text-anchor="middle" class="block-sub">老化 / 防饥饿</text>
+    <line x1="919" y1="510" x2="919" y2="557" class="wire"/>
+
+    <rect x="1036" y="557" width="190" height="126" rx="12" fill="#F7E4C6" class="box"/>
+    <text x="1131" y="603" text-anchor="middle" class="block-title">Checkpoint</text>
+    <text x="1131" y="638" text-anchor="middle" class="block-sub">意图 / 结果 / 恢复</text>
+    <line x1="1131" y1="510" x2="1131" y2="557" class="wire"/>
+
+    <rect x="1258" y="557" width="170" height="126" rx="12" fill="#F4E2C5" class="box"/>
+    <text x="1343" y="603" text-anchor="middle" class="block-title">Memory</text>
+    <text x="1343" y="638" text-anchor="middle" class="block-sub">上下文与记忆</text>
+    <line x1="1343" y1="510" x2="1343" y2="557" class="wire"/>
+
+    <rect x="1460" y="557" width="170" height="126" rx="12" fill="#F1D9D0" class="box"/>
+    <text x="1545" y="603" text-anchor="middle" class="block-title">Storage</text>
+    <text x="1545" y="638" text-anchor="middle" class="block-sub">论文与结果</text>
+    <line x1="1545" y1="510" x2="1545" y2="557" class="wire"/>
+
+    <rect x="1662" y="557" width="170" height="126" rx="12" fill="#D7EAEA" class="box"/>
+    <text x="1747" y="603" text-anchor="middle" class="block-title">Tool</text>
+    <text x="1747" y="638" text-anchor="middle" class="block-sub">工具与 MCP</text>
+    <line x1="1747" y1="510" x2="1747" y2="557" class="wire"/>
+  </g>
+
+  <!-- Kernel lower execution bar -->
+  <rect x="418" y="735" width="1484" height="56" rx="8" fill="#FFFFFF" class="box"/>
+  <text x="1160" y="772" text-anchor="middle" class="block-sub">每个完成步骤写入后，任务继续执行下一步</text>
+
+  <text x="1740" y="877" text-anchor="end" class="layer-label">Runtime Layer / 运行时层</text>
+  <line x1="20" y1="885" x2="1980" y2="885" class="dash"/>
+
+  <!-- Infrastructure layer -->
+  <rect x="20" y="900" width="1960" height="140" rx="8" fill="#F5F1DC" stroke="#111111" stroke-width="3"/>
+
+  <rect x="82" y="932" width="370" height="76" rx="10" fill="#F1B49B" class="box"/>
+  <text x="267" y="979" text-anchor="middle" class="block-title">Redis Checkpoint</text>
+
+  <rect x="570" y="932" width="500" height="76" rx="10" fill="#B9D8EB" class="box"/>
+  <text x="820" y="979" text-anchor="middle" class="block-title">LiteLLM Key Pool Proxy</text>
+
+  <rect x="1240" y="932" width="600" height="76" rx="10" fill="#D7C8E8" class="box"/>
+  <text x="1540" y="970" text-anchor="middle" class="block-title">Upstream Model APIs</text>
+  <text x="1540" y="994" text-anchor="middle" class="tiny">DeepSeek · OpenAI · Gemini · Groq · Anthropic</text>
+
+  <!-- Cross-layer wires -->
+  <line x1="1131" y1="683" x2="1131" y2="932" class="wire"/>
+  <text x="1150" y="901" class="small">步骤结果持久化</text>
+  <line x1="515" y1="683" x2="515" y2="932" class="wire"/>
+  <line x1="515" y1="932" x2="570" y2="932" class="wire-one"/>
+  <line x1="1070" y1="970" x2="1240" y2="970" class="wire-one"/>
+  <text x="1155" y="958" text-anchor="middle" class="small">多 Key 转发</text>
+
+  <text x="1740" y="1023" text-anchor="end" class="layer-label">Infrastructure Layer / 资源层</text>
+  <line x1="20" y1="1040" x2="1980" y2="1040" class="dash"/>
+
+  <!-- Hardware layer -->
+  <rect x="20" y="1055" width="1960" height="125" rx="8" fill="#E8E8E8" stroke="#111111" stroke-width="3"/>
+  <text x="46" y="1120" class="layer-title">Hardware / 运行环境</text>
+
+  <rect x="450" y="1088" width="200" height="58" rx="10" fill="#FFFFFF" class="box"/>
+  <text x="550" y="1125" text-anchor="middle" class="block-title">CPU</text>
+
+  <rect x="710" y="1088" width="200" height="58" rx="10" fill="#FFFFFF" class="box"/>
+  <text x="810" y="1125" text-anchor="middle" class="block-title">GPU</text>
+
+  <rect x="970" y="1088" width="200" height="58" rx="10" fill="#FFFFFF" class="box"/>
+  <text x="1070" y="1125" text-anchor="middle" class="block-title">Memory</text>
+
+  <rect x="1230" y="1088" width="200" height="58" rx="10" fill="#FFFFFF" class="box"/>
+  <text x="1330" y="1125" text-anchor="middle" class="block-title">Disk</text>
+
+  <rect x="1490" y="1088" width="340" height="58" rx="10" fill="#FFFFFF" class="box"/>
+  <text x="1660" y="1125" text-anchor="middle" class="block-title">Network / API Access</text>
+
+  <text x="1920" y="1053" text-anchor="end" class="layer-label">Hardware Layer / 硬件层</text>
+</svg>

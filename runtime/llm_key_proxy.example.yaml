@@ -42,22 +42,35 @@ model_groups:
   #   - id: gemini-key-1
   #     model: gemini/gemini-2.5-flash
   #     api_key_env: GEMINI_API_KEY_1
+  #   - id: gemini-key-2
+  #     model: gemini/gemini-2.5-flash
+  #     api_key_env: GEMINI_API_KEY_2
 
   # llama-3.3-70b-versatile:
   #   - id: groq-key-1
   #     model: groq/llama-3.3-70b-versatile
   #     api_key_env: GROQ_API_KEY_1
+  #   - id: groq-key-2
+  #     model: groq/llama-3.3-70b-versatile
+  #     api_key_env: GROQ_API_KEY_2
 
   # claude-3-5-sonnet:
   #   - id: anthropic-key-1
   #     model: anthropic/claude-3-5-sonnet-latest
   #     api_key_env: ANTHROPIC_API_KEY_1
+  #   - id: anthropic-key-2
+  #     model: anthropic/claude-3-5-sonnet-latest
+  #     api_key_env: ANTHROPIC_API_KEY_2
 
   # huggingface-endpoint:
   #   - id: hf-key-1
   #     model: huggingface/your-model-id
   #     api_key_env: HF_TOKEN_1
   #     api_base_env: HF_ENDPOINT_1
+  #   - id: hf-key-2
+  #     model: huggingface/your-model-id
+  #     api_key_env: HF_TOKEN_2
+  #     api_base_env: HF_ENDPOINT_2
 
   # Any OpenAI-compatible endpoint uses the openai/ prefix.
   # openai-compatible-model:
@@ -65,3 +78,7 @@ model_groups:
   #     model: openai/your-model-id
   #     api_key_env: COMPATIBLE_API_KEY_1
   #     api_base_env: COMPATIBLE_API_BASE_1
+  #   - id: compatible-key-2
+  #     model: openai/your-model-id
+  #     api_key_env: COMPATIBLE_API_KEY_2
+  #     api_base_env: COMPATIBLE_API_BASE_2
