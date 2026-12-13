@@ -15,7 +15,10 @@ ids = []
 def useFactory(
     params: FactoryParams,
 ) -> Tuple[Callable[[AgentSubmitDeclaration], int], Callable[[str], Dict[str, Any]]]:
-    thread_pool = ThreadPoolExecutor(max_workers=params.max_workers)
+    thread_pool = ThreadPoolExecutor(
+        max_workers=params.max_workers,
+        thread_name_prefix="AgentFactory",
+    )
     manager = AgentManager('https://app.aios.foundation')
 
     send_request, _, _ = useSysCall()
@@ -109,6 +112,14 @@ def useFactory(
         else:
             # Return None to indicate the process is still running
             return None
+
+    def shutdownAgentFactory() -> None:
+        """Cancel queued work and release the factory executor."""
+        thread_pool.shutdown(wait=False, cancel_futures=True)
+
+    # Preserve the existing two-callable API while exposing a bounded
+    # shutdown hook to the application lifecycle.
+    submitAgent.shutdown = shutdownAgentFactory
         
 
     return submitAgent, awaitAgentExecution

@@ -11,7 +11,6 @@ import os
 from cerebrum.memory.apis import MemoryQuery, MemoryResponse
 
 from .base import MemoryProvider, _apply_sharing_filter, _enrich_metadata
-from aios.memory.retrievers import ChromaRetriever, QdrantRetriever
 
 if TYPE_CHECKING:
     from aios.memory.note import MemoryNote
@@ -53,6 +52,8 @@ class InHouseProvider(MemoryProvider):
             or os.environ.get("VECTOR_DB_BACKEND") 
             or "chroma"
         ).lower()
+
+        from aios.memory.retrievers import ChromaRetriever, QdrantRetriever
         
         if backend == "qdrant":
             self.retriever = QdrantRetriever()

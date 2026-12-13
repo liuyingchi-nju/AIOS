@@ -5,8 +5,10 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pypdf import PdfReader
 
 from cerebrum.llm.apis import LLMQuery
@@ -17,6 +19,45 @@ from aios.checkpoint.manager import CheckpointManager
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_PAPER_CHARS = 30_000
+UPLOAD_DIR = Path(__file__).resolve().parents[2] / "proc" / "paper_uploads"
+
+
+def _file_mime(filename: str | None) -> str:
+    suffix = Path(filename or "").suffix.lower()
+    if suffix == ".pdf":
+        return "application/pdf"
+    if suffix in {".txt", ".md"}:
+        return "text/plain"
+    return "application/octet-stream"
+
+
+def _save_upload(task_id: str, filename: str, content: bytes) -> tuple[str, str]:
+    suffix = Path(filename).suffix.lower()
+    if suffix not in {".pdf", ".txt", ".md"}:
+        raise ValueError("仅支持 PDF、TXT 或 MD 文件")
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    stored_name = f"{task_id}{suffix}"
+    (UPLOAD_DIR / stored_name).write_bytes(content)
+    return stored_name, _file_mime(filename)
+
+
+def _remove_upload(stored_file: str | None) -> None:
+    if not stored_file:
+        return
+    path = UPLOAD_DIR / Path(stored_file).name
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _public_task(task: dict[str, Any]) -> dict[str, Any]:
+    data = dict(task)
+    data.pop("paper_text", None)
+    data["file_url"] = (
+        f"/api/tasks/{data['id']}/file" if data.get("stored_file") else None
+    )
+    return data
 
 
 class WebTaskStore:
@@ -102,6 +143,8 @@ class WebTaskStore:
         filename: str | None,
         parent_task_id: str | None = None,
         history: list[dict[str, str]] | None = None,
+        stored_file: str | None = None,
+        file_mime: str | None = None,
     ):
         task_id = uuid.uuid4().hex[:12]
         now = datetime.now(timezone.utc).isoformat()
@@ -111,6 +154,8 @@ class WebTaskStore:
             "title": "深度分析" if mode == "deep" else "快速问答",
             "question": question,
             "filename": filename,
+            "stored_file": stored_file,
+            "file_mime": file_mime,
             "paper_text": paper_text,
             "parent_id": parent_task_id,
             "history": (history or [])[-6:],
@@ -129,7 +174,9 @@ class WebTaskStore:
             self._order.append(task_id)
             while len(self._order) > self._max_tasks:
                 oldest = self._order.pop(0)
-                self._tasks.pop(oldest, None)
+                expired = self._tasks.pop(oldest, None)
+                if expired:
+                    _remove_upload(expired.get("stored_file"))
             self._save_locked()
         return task
 
@@ -167,7 +214,7 @@ class WebTaskStore:
                 return None
             data = dict(task)
         if not include_private:
-            data.pop("paper_text", None)
+            return _public_task(data)
         return data
 
     def list(self, limit: int = 20):
@@ -178,9 +225,7 @@ class WebTaskStore:
                 task = self._tasks.get(task_id)
                 if task is None:
                     continue
-                public_task = dict(task)
-                public_task.pop("paper_text", None)
-                tasks.append(public_task)
+                tasks.append(_public_task(task))
             return tasks
 
 
@@ -343,6 +388,9 @@ def create_task_router(execute_request: Callable, checkpoint=None) -> APIRouter:
 
         extracted = (paper_text or "").strip()
         filename = None
+        stored_file = None
+        file_mime = None
+        uploaded_content = None
         history: list[dict[str, str]] = []
         if parent_task_id:
             parent = store.get(parent_task_id, include_private=True)
@@ -361,16 +409,19 @@ def create_task_router(execute_request: Callable, checkpoint=None) -> APIRouter:
             if not extracted:
                 extracted = parent.get("paper_text", "")
                 filename = parent.get("filename")
+                stored_file = parent.get("stored_file")
+                file_mime = parent.get("file_mime")
 
         if file is not None:
             content = await file.read()
             if len(content) > MAX_UPLOAD_BYTES:
                 raise HTTPException(status_code=413, detail="文件不能超过 20 MB")
-            filename = file.filename
+            filename = Path(file.filename or "paper").name
             try:
                 extracted = _extract_text(filename, content) or extracted
             except Exception as exc:
                 raise HTTPException(status_code=400, detail=f"无法读取论文文件：{exc}")
+            uploaded_content = content
 
         if not extracted:
             raise HTTPException(status_code=400, detail="请上传论文文件或粘贴论文文本")
@@ -382,7 +433,28 @@ def create_task_router(execute_request: Callable, checkpoint=None) -> APIRouter:
             filename,
             parent_task_id=parent_task_id,
             history=history,
+            stored_file=stored_file,
+            file_mime=file_mime,
         )
+        if uploaded_content is not None:
+            try:
+                stored_file, file_mime = _save_upload(
+                    task["id"], filename or "paper", uploaded_content
+                )
+                store.update(
+                    task["id"],
+                    stored_file=stored_file,
+                    file_mime=file_mime,
+                )
+            except Exception as exc:
+                store.update(
+                    task["id"],
+                    status="failed",
+                    current_step="失败",
+                    message="无法保存上传文件。",
+                    error=str(exc),
+                )
+                raise HTTPException(status_code=500, detail=f"无法保存上传文件：{exc}")
         background_tasks.add_task(
             _process_task,
             store,
@@ -394,6 +466,24 @@ def create_task_router(execute_request: Callable, checkpoint=None) -> APIRouter:
             history,
         )
         return store.get(task["id"])
+
+    @router.get("/tasks/{task_id}/file")
+    def get_task_file(task_id: str):
+        task = store.get(task_id, include_private=True)
+        if task is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        stored_file = task.get("stored_file")
+        if not stored_file:
+            raise HTTPException(status_code=404, detail="该任务没有可查看的原始文件")
+        path = (UPLOAD_DIR / Path(stored_file).name).resolve()
+        if path.parent != UPLOAD_DIR.resolve() or not path.is_file():
+            raise HTTPException(status_code=404, detail="原始文件不存在")
+        filename = quote(task.get("filename") or path.name)
+        return FileResponse(
+            path,
+            media_type=task.get("file_mime") or _file_mime(path.name),
+            headers={"Content-Disposition": f"inline; filename*=UTF-8''{filename}"},
+        )
 
     @router.post("/tasks/{task_id}/resume", status_code=202)
     def resume_task(task_id: str, background_tasks: BackgroundTasks):

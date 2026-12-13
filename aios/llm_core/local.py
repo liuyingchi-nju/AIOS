@@ -1,6 +1,3 @@
-from transformers import AutoTokenizer, AutoModelForCausalLM
-from litellm import completion
-
 import os
 
 from aios.config.config_manager import config
@@ -57,6 +54,11 @@ class HfLocalBackend:
         # Therefore, do not start the AIOS-based HF instance.
         if self.hostname is not None:
             return
+
+        # Import the local inference stack only when a local Hugging Face
+        # model is actually selected. Importing transformers/torch eagerly
+        # costs tens of seconds and is unnecessary for API-backed models.
+        from transformers import AutoModelForCausalLM, AutoTokenizer
         
         self.model = AutoModelForCausalLM.from_pretrained(
             model_name,
@@ -81,6 +83,8 @@ class HfLocalBackend:
         Returns:
             str: The generated response content.
         """
+        from litellm import completion
+
         return completion(
             model="huggingface/" + self.model_name,
             messages=messages,
@@ -216,6 +220,8 @@ class VLLMLocalBackend:
         Returns:
             str: The generated response from the hosted vLLM instance.
         """
+        from litellm import completion
+
         return completion(
             model="hosted_vllm/" + self.model_name,
             messages=messages,
@@ -313,6 +319,8 @@ class OllamaBackend:
         Returns:
             str: The generated response from the Ollama model.
         """
+        from litellm import completion
+
         res = completion(
             model="ollama/" + self.model_name,
             messages=messages,

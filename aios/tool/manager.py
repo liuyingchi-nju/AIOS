@@ -35,11 +35,17 @@ class ToolManager:
 
                 # Start the server
                 # We use Popen for non-blocking execution and to manage the process
+                creationflags = (
+                    subprocess.CREATE_NO_WINDOW
+                    if os.name == "nt"
+                    else 0
+                )
                 self.mcp_server_process = subprocess.Popen(
                     [sys.executable, mcp_server_script_path],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=creationflags,
                 )
                 print(f"MCP Server started with PID: {self.mcp_server_process.pid}")
                 # TODO: Add a mechanism to check if the server started successfully (e.g., by checking its output or a health endpoint if it has one)
@@ -57,12 +63,15 @@ class ToolManager:
                 # Terminate the process gracefully
                 self.mcp_server_process.terminate()
                 # Wait for a bit for the process to terminate
-                self.mcp_server_process.wait(timeout=5)
+                self.mcp_server_process.wait(timeout=1)
                 print("MCP Server terminated.")
             except subprocess.TimeoutExpired:
                 print("MCP Server did not terminate in time, killing it.")
                 self.mcp_server_process.kill()
-                self.mcp_server_process.wait()
+                try:
+                    self.mcp_server_process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    print("MCP Server kill did not complete within the timeout.")
                 print("MCP Server killed.")
             except Exception as e:
                 print(f"Error stopping MCP Server: {e}")

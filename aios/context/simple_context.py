@@ -3,13 +3,10 @@
 
 from aios.context.base import BaseContextManager
 
-from litellm import completion
-
 from openai import OpenAI
 
 import logging
 import time
-import torch
 from typing import Dict, List, Any, Optional, Tuple, Union
 
 from ..llm_core.utils import merge_messages_with_tools, merge_messages_with_response_format
@@ -80,6 +77,8 @@ class SimpleContextManager(BaseContextManager):
         """
         if isinstance(model_or_client, str):
             # Use litellm for string-based models
+            from litellm import completion
+
             kwargs = {
                 "model": model_or_client,
                 "messages": messages,
@@ -194,6 +193,7 @@ class SimpleContextManager(BaseContextManager):
         Returns:
             Tuple of (result, finished, generation_state)
         """
+        import torch
         
         context_data = self.load_context(pid)
         

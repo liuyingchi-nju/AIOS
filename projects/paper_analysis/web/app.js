@@ -257,10 +257,9 @@ function addMessage(role, text, options = {}) {
   bubble.append(body);
 
   if (options.attachment) {
-    const attachment = document.createElement("div");
-    attachment.className = "message-attachment";
-    attachment.textContent = `论文 · ${options.attachment}`;
-    bubble.append(attachment);
+    bubble.append(
+      createAttachment(options.attachment, options.fileUrl),
+    );
   }
 
   if (options.status) {
@@ -275,6 +274,26 @@ function addMessage(role, text, options = {}) {
   messageList.append(article);
   scrollMessages();
   return article;
+}
+
+function createAttachment(filename, fileUrl) {
+  const element = document.createElement(fileUrl ? "a" : "div");
+  element.className = "message-attachment";
+  element.textContent = `论文 · ${filename}`;
+  if (fileUrl) {
+    element.href = fileUrl;
+    element.target = "_blank";
+    element.rel = "noreferrer noopener";
+    element.title = "在新标签页查看原始论文";
+  }
+  return element;
+}
+
+function updateMessageAttachment(article, filename, fileUrl) {
+  if (!article || !fileUrl) return;
+  const current = article.querySelector(".message-attachment");
+  if (!current) return;
+  current.replaceWith(createAttachment(filename, fileUrl));
 }
 
 function updateAssistantMessage(article, text, statusText = "") {
@@ -435,6 +454,8 @@ function renderRecent() {
   }
 
   tasks.forEach((task) => {
+    const row = document.createElement("div");
+    row.className = "recent-row";
     const button = document.createElement("button");
     button.className = "recent-item";
     button.type = "button";
@@ -452,7 +473,8 @@ function renderRecent() {
       completed: "已完成",
       failed: "执行失败",
       interrupted: "已中断",
-    }[taskStateFrom(task)];
+    }[taskStateFrom(task)] + ` · ${task.filename || "粘贴论文文本"}`;
+    status.title = task.filename || "粘贴论文文本";
     copy.append(title, status);
     const time = document.createElement("span");
     time.className = "recent-time";
@@ -460,7 +482,18 @@ function renderRecent() {
 
     button.append(dot, copy, time);
     button.addEventListener("click", () => openTask(task));
-    recentList.append(button);
+    row.append(button);
+    if (task.file_url && task.filename) {
+      const fileLink = document.createElement("a");
+      fileLink.className = "recent-file-link";
+      fileLink.href = task.file_url;
+      fileLink.target = "_blank";
+      fileLink.rel = "noreferrer noopener";
+      fileLink.textContent = `查看文件 · ${task.filename}`;
+      fileLink.title = "在新标签页查看原始论文";
+      row.append(fileLink);
+    }
+    recentList.append(row);
   });
 }
 
@@ -486,6 +519,7 @@ function restoreTaskConversation(task) {
     const question = item.question || "继续分析这篇论文。";
     addMessage("user", question, {
       attachment: item.filename || "同一篇论文",
+      fileUrl: item.file_url,
     });
     const state = taskStateFrom(item);
     const content =
@@ -567,7 +601,7 @@ async function submitTask(event) {
   if (selectedFile) data.append("file", selectedFile);
   if (parentId) data.append("parent_task_id", parentId);
 
-  addMessage("user", question, { attachment: sourceName });
+  const userMessage = addMessage("user", question, { attachment: sourceName });
   activeMessage = addMessage("assistant", "正在提交论文分析任务…", {
     status: "等待任务编号",
   });
@@ -601,6 +635,7 @@ async function submitTask(event) {
     };
     saveTask(task);
     renderTask(task);
+    updateMessageAttachment(userMessage, sourceName, payload.file_url);
     setFormMessage("任务已提交。", "success");
     setSelectedFile(null);
     paperText.value = "";

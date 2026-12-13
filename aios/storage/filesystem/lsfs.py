@@ -76,6 +76,7 @@ class LSFS:
         self.event_handler = FileChangeHandler(self)
         self.observer.schedule(self.event_handler, self.root_dir, recursive=True)
         self.observer.start() # temporarily disabled
+        self._observer_stopped = False
 
         # Add file locks dictionary
         self.file_locks = {}
@@ -83,9 +84,19 @@ class LSFS:
 
 
     def __del__(self):
-        if hasattr(self, 'observer'):
+        try:
+            self.cleanup()
+        except Exception:
+            pass
+
+    def cleanup(self):
+        """Stop the filesystem observer with a bounded wait."""
+        if self._observer_stopped:
+            return
+        self._observer_stopped = True
+        if hasattr(self, "observer"):
             self.observer.stop()
-            self.observer.join()
+            self.observer.join(timeout=2)
 
     def get_file_hash(self, file_path: str) -> str:
         return hashlib.sha256(file_path.encode()).hexdigest()

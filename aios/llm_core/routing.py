@@ -1,7 +1,4 @@
 from typing import List, Dict, Any
-import chromadb
-from chromadb.utils import embedding_functions
-from qdrant_client import QdrantClient, models
 from aios.config.config_manager import config as global_config
 import json
 import numpy as np
@@ -16,21 +13,7 @@ import openai
 
 import os
 
-from pulp import (
-    LpProblem,
-    LpMinimize,
-    LpVariable,
-    lpSum,
-    PULP_CBC_CMD,
-    value
-)
-
-import litellm
-
 import tempfile
-import gdown
-
-from litellm import token_counter
 
 """
 Load balancing strategies. Each class represents a strategy which returns the
@@ -127,6 +110,8 @@ def get_cost_per_token(model_name: str) -> tuple[float, float]:
     `api.litellm.ai`, so you always have current pricing information.
     If the model is unknown, graceful fall‑back to zero cost.
     """
+    import litellm
+
     cost_map = litellm.model_cost  # Live dict {model: {input_cost_per_token, output_cost_per_token, ...}}
     info = cost_map.get(model_name, {})
     return info.get("input_cost_per_token", 0.0), info.get("output_cost_per_token", 0.0)
@@ -135,6 +120,8 @@ def get_token_lengths(queries: List[List[Dict[str, Any]]]):
     """
     Get the token lengths of a list of queries.
     """
+    from litellm import token_counter
+
     return [token_counter(model="gpt-4o-mini", messages=query) for query in queries]
 
 def messages_to_query(messages: List[Dict[str, str]],
@@ -209,6 +196,9 @@ class SmartRouting:
 
             self.backend = backend
             if backend == "qdrant":
+                from qdrant_client import QdrantClient, models as qdrant_models
+
+                self._qdrant_models = qdrant_models
                 host = storage_cfg.get("qdrant_host", os.environ.get("QDRANT_HOST", "localhost"))
                 port = int(storage_cfg.get("qdrant_port", os.environ.get("QDRANT_PORT", 6333)))
                 api_key = storage_cfg.get("qdrant_api_key", os.environ.get("QDRANT_API_KEY"))
@@ -220,6 +210,10 @@ class SmartRouting:
                 self.embedding_function = None
                 self.collection = None
             else:
+                import chromadb
+                from chromadb.utils import embedding_functions
+
+                self._qdrant_models = None
                 self.client = chromadb.PersistentClient(path=self._persist_root)
                 self.embedding_function = embedding_functions.DefaultEmbeddingFunction()
                 self.collection = self._get_or_create_collection("historical_queries")
@@ -252,7 +246,10 @@ class SmartRouting:
                 dim = self.qdrant.get_embedding_size(self.model_name)
                 self.qdrant.create_collection(
                     self.collection_name,
-                    vectors_config=models.VectorParams(size=dim, distance=models.Distance.COSINE),
+                    vectors_config=self._qdrant_models.VectorParams(
+                        size=dim,
+                        distance=self._qdrant_models.Distance.COSINE,
+                    ),
                 )
 
         def _qdrant_count(self) -> int:
@@ -264,6 +261,7 @@ class SmartRouting:
 
         def _bootstrap_from_drive(self, url_or_id: str):
             print("\n[SmartRouting] Bootstrapping ChromaDB from Google Drive…\n")
+            import gdown
 
             with tempfile.TemporaryDirectory() as tmp:
                 # NB: gdown accepts both share links and raw IDs.
@@ -307,7 +305,10 @@ class SmartRouting:
                 ids.append(f"{idx}")
 
             if self.backend == "qdrant":
-                docs = [models.Document(text=q, model=self.model_name) for q in queries]
+                docs = [
+                    self._qdrant_models.Document(text=q, model=self.model_name)
+                    for q in queries
+                ]
                 if docs:
                     # Deterministic UUIDv5 ids; store original in payload
                     q_ids = [str(uuid.uuid5(uuid.NAMESPACE_URL, i)) for i in ids]
@@ -329,7 +330,10 @@ class SmartRouting:
                 qtext = query if isinstance(query, str) else query[0]
                 results = self.qdrant.query_points(
                     collection_name=self.collection_name,
-                    query=models.Document(text=qtext, model=self.model_name),
+                    query=self._qdrant_models.Document(
+                        text=qtext,
+                        model=self.model_name,
+                    ),
                     limit=n_results,
                 ).points
                 return {
@@ -443,6 +447,15 @@ class SmartRouting:
     # .....................................................................
 
     def optimize_model_selection_global(self, perf_scores: np.ndarray, cost_scores: np.ndarray):
+        from pulp import (
+            LpMinimize,
+            LpProblem,
+            LpVariable,
+            PULP_CBC_CMD,
+            lpSum,
+            value,
+        )
+
         n_queries, n_models = perf_scores.shape
         prob = LpProblem("LLM_Scheduling", LpMinimize)
         x = LpVariable.dicts("assign", ((i, j) for i in range(n_queries) for j in range(n_models)), cat="Binary")

@@ -16,6 +16,12 @@ class StorageManager:
         os.makedirs(self.root_dir, exist_ok=True)
         if filesystem_type == "lsfs":
             self.filesystem = LSFS(root_dir, use_vector_db)
+
+    def cleanup(self):
+        """Release filesystem watcher resources."""
+        filesystem = getattr(self, "filesystem", None)
+        if filesystem and hasattr(filesystem, "cleanup"):
+            filesystem.cleanup()
         
     def address_request(self, agent_request):
         result = self.filesystem.address_request(agent_request)

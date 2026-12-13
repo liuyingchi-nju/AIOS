@@ -4,7 +4,6 @@
 from cerebrum.memory.apis import MemoryQuery, MemoryResponse
 # Remove the circular import
 # from aios.syscall.memory import MemorySyscall
-from .retrievers import ChromaRetriever, QdrantRetriever
 from aios.config.config_manager import config as global_config
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -39,6 +38,9 @@ class BaseMemoryManager:
         """
         storage_cfg = global_config.get_storage_config() or {}
         backend = (storage_cfg.get("vector_db_backend") or os.environ.get("VECTOR_DB_BACKEND") or "chroma").lower()
+
+        from .retrievers import ChromaRetriever, QdrantRetriever
+
         if backend == "qdrant":
             self.retriever = QdrantRetriever()
         else:

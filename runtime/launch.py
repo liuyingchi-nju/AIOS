@@ -3,11 +3,24 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, model_validator
 from typing import Optional, Dict, Any, Union
 from dotenv import load_dotenv
+from contextlib import asynccontextmanager
 import traceback
 import json
 import logging
 import yaml
 import os
+import sys
+import time
+import threading
+
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(errors="replace")
+        except (OSError, ValueError):
+            pass
+
+_RUNTIME_LOAD_STARTED = time.perf_counter()
 
 # Avoid a slow remote cost-map fetch during startup. LiteLLM will use its
 # bundled local model metadata instead.
@@ -50,15 +63,7 @@ import copy
 
 load_dotenv()
 
-app = FastAPI()
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # Modify this in production!
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+_MODULE_IMPORT_SECONDS = time.perf_counter() - _RUNTIME_LOAD_STARTED
 
 # Store component configurations and instances
 global active_components 
@@ -292,6 +297,7 @@ def initialize_agent_factory(agent_factory_config: dict) -> dict:
         return {
             "submit": submit_agent,
             "await": await_agent_execution,
+            "shutdown": getattr(submit_agent, "shutdown", None),
         }
     except Exception as e:
         print(f"❌ Agent factory setup failed: {str(e)}")
@@ -317,13 +323,20 @@ def initialize_components() -> dict:
         agent_factory_config = config.get_agent_factory_config()
 
         # Initialize components in order of dependency
+        phase_started = time.perf_counter()
         components["llms"] = initialize_llm_cores(llms_config)
+        print(f"[startup] LLM components: {time.perf_counter() - phase_started:.2f}s")
+
+        phase_started = time.perf_counter()
         components["storage"] = initialize_storage_manager(storage_config)
+        print(f"[startup] Storage manager: {time.perf_counter() - phase_started:.2f}s")
         
         if not components["storage"]:
             raise Exception("Storage manager must be initialized first")
-        print(memory_config)
+        print(f"Memory provider: {memory_config.get('provider', 'in-house')}")
+        phase_started = time.perf_counter()
         components["memory"] = initialize_memory_manager(memory_config, components["storage"])
+        print(f"[startup] Memory manager: {time.perf_counter() - phase_started:.2f}s")
         print("memory manager: ", components["memory"])
 
         # Wire up personalization components for mem0 provider
@@ -363,7 +376,9 @@ def initialize_components() -> dict:
                 syscall_executor.conversation_extractor = None
                 syscall_executor.memory_manager = None
 
+        phase_started = time.perf_counter()
         components["tool"] = initialize_tool_manager()
+        print(f"[startup] Tool manager: {time.perf_counter() - phase_started:.2f}s")
 
         # Verify required components
         required_components = ["llms", "memory", "storage", "tool"]
@@ -375,8 +390,13 @@ def initialize_components() -> dict:
             raise Exception(f"Missing required components: {', '.join(missing_components)}")
 
         # Initialize scheduler and agent factory
+        phase_started = time.perf_counter()
         components["scheduler"] = initialize_scheduler(components, scheduler_config)
+        print(f"[startup] Scheduler: {time.perf_counter() - phase_started:.2f}s")
+
+        phase_started = time.perf_counter()
         components["factory"] = initialize_agent_factory(agent_factory_config)
+        print(f"[startup] Agent factory: {time.perf_counter() - phase_started:.2f}s")
 
         print("✅ All components initialized successfully")
         return components
@@ -391,11 +411,95 @@ active_components = None
 def _ensure_initialized():
     global active_components
     if active_components is None:
+        started = time.perf_counter()
         active_components = initialize_components()
+        print(
+            f"[startup] Component initialization: "
+            f"{time.perf_counter() - started:.2f}s"
+        )
     return active_components
 
-# Initialize on first import (uvicorn worker)
-_ensure_initialized()
+_shutdown_lock = threading.Lock()
+
+def _call_component_method(component: Any, method_name: str) -> None:
+    if component is None:
+        return
+    method = getattr(component, method_name, None)
+    if callable(method):
+        method()
+
+def _shutdown_components() -> None:
+    """Idempotently release runtime resources during shutdown."""
+    global active_components
+
+    with _shutdown_lock:
+        if active_components is None:
+            return
+
+        components = active_components
+        active_components = {
+            "llms": None,
+            "storage": None,
+            "memory": None,
+            "tool": None,
+            "scheduler": None,
+            "factory": None,
+        }
+
+        steps = [
+            ("scheduler", lambda: _call_component_method(components.get("scheduler"), "stop")),
+            (
+                "factory",
+                lambda: (
+                    components["factory"].get("shutdown")()
+                    if components.get("factory")
+                    and components["factory"].get("shutdown")
+                    else None
+                ),
+            ),
+            ("tool", lambda: _call_component_method(components.get("tool"), "cleanup")),
+            ("storage", lambda: _call_component_method(components.get("storage"), "cleanup")),
+            ("memory.close", lambda: _call_component_method(components.get("memory"), "close")),
+            ("memory.cleanup", lambda: _call_component_method(components.get("memory"), "cleanup")),
+            ("llms", lambda: _call_component_method(components.get("llms"), "cleanup")),
+        ]
+
+        shutdown_started = time.perf_counter()
+        for name, action in steps:
+            step_started = time.perf_counter()
+            try:
+                action()
+            except Exception:
+                logger.exception("Shutdown step %s failed", name)
+            else:
+                logger.info(
+                    "Shutdown step %s completed in %.2fs",
+                    name,
+                    time.perf_counter() - step_started,
+                )
+        logger.info(
+            "Runtime cleanup completed in %.2fs",
+            time.perf_counter() - shutdown_started,
+        )
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    print(f"[startup] Module imports: {_MODULE_IMPORT_SECONDS:.2f}s")
+    _ensure_initialized()
+    try:
+        yield
+    finally:
+        await asyncio.to_thread(_shutdown_components)
+
+app = FastAPI(lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Modify this in production!
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 def restart_kernel():
     """Restart kernel service and reload configuration"""
@@ -699,22 +803,7 @@ async def get_agent_status(execution_id: int):
 async def cleanup_components():
     """Clean up all active components."""
     try:
-        # Clean up in reverse order of dependency
-        if active_components.get("scheduler") and hasattr(active_components["scheduler"], "stop"):
-            active_components["scheduler"].stop()
-        active_components["scheduler"] = None
-
-        # Updated to call cleanup on tool manager
-        if active_components.get("tool") and hasattr(active_components["tool"], "cleanup"):
-            active_components["tool"].cleanup()
-        active_components["tool"] = None
-        
-        # Keep other cleanups as they were
-        for component in ["memory", "storage", "llms"]:
-            if active_components.get(component):
-                if hasattr(active_components[component], "cleanup"):
-                    active_components[component].cleanup()
-                active_components[component] = None
+        await asyncio.to_thread(_shutdown_components)
 
         # for proc_file in PROC_DIR.glob("*.json"):
         #     try:

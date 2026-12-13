@@ -1,21 +1,20 @@
 from typing import List, Dict, Any, Optional
-from sentence_transformers import SentenceTransformer
 import numpy as np
-from sklearn.metrics.pairwise import cosine_similarity
-import chromadb
-from chromadb.config import Settings
-from nltk.tokenize import word_tokenize
 import os
 from qdrant_client import QdrantClient, models as qmodels
 from aios.config.config_manager import config as global_config
 import uuid
 
 def simple_tokenize(text):
+    from nltk.tokenize import word_tokenize
+
     return word_tokenize(text)
 
 class SimpleEmbeddingRetriever:
     """Simple retriever using sentence embeddings"""
     def __init__(self, model_name: str = 'all-MiniLM-L6-v2'):
+        from sentence_transformers import SentenceTransformer
+
         self.model = SentenceTransformer(model_name)
         self.documents = []
         self.embeddings = None
@@ -50,7 +49,10 @@ class SimpleEmbeddingRetriever:
         # Get query embedding
         query_embedding = self.model.encode([query])
 
-        # Calculate cosine similarities
+        # Calculate cosine similarities. scikit-learn is only needed by this
+        # optional in-process embedding path, not by ChromaDB/Qdrant retrieval.
+        from sklearn.metrics.pairwise import cosine_similarity
+
         similarities = cosine_similarity(query_embedding, self.embeddings)[0]
 
         # Get top k results
@@ -73,6 +75,9 @@ class ChromaRetriever:
         Args:
             collection_name: Name of the ChromaDB collection
         """
+        import chromadb
+        from chromadb.config import Settings
+
         self.client = chromadb.Client(Settings(allow_reset=True))
         self.collection = self.client.get_or_create_collection(name=collection_name)
 

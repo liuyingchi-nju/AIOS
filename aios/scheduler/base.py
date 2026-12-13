@@ -2,6 +2,7 @@ from abc import ABC, abstractmethod
 from threading import Thread
 from typing import List, Callable, Dict, Any
 import logging
+import time
 
 from aios.hooks.types.llm import LLMRequestQueueGetMessage
 from aios.hooks.types.memory import MemoryRequestQueueGetMessage
@@ -12,6 +13,8 @@ from aios.memory.manager import MemoryManager
 from aios.storage.storage import StorageManager
 from aios.llm_core.adapter import LLMAdapter
 from aios.tool.manager import ToolManager
+
+logger = logging.getLogger(__name__)
 
 class BaseScheduler(ABC):
     """
@@ -103,7 +106,7 @@ class BaseScheduler(ABC):
         """
         for processor in processors:
             thread_name = processor.__name__
-            thread = Thread(target=processor, name=thread_name)
+            thread = Thread(target=processor, name=thread_name, daemon=True)
             self.processing_threads[thread_name] = thread
             thread.start()
 
@@ -116,8 +119,12 @@ class BaseScheduler(ABC):
             scheduler.stop_processing_threads()
             ```
         """
-        for thread in self.processing_threads.values():
-            thread.join()
+        deadline = time.monotonic() + 2.0
+        for name, thread in self.processing_threads.items():
+            remaining = max(0.0, deadline - time.monotonic())
+            thread.join(timeout=remaining)
+            if thread.is_alive():
+                logger.warning("Scheduler thread %s did not stop within the timeout", name)
         self.processing_threads.clear()
 
     @abstractmethod

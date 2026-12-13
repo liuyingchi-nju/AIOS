@@ -85,7 +85,7 @@ button {
 }
 
 .brand-name {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 750;
 }
 
@@ -94,7 +94,7 @@ button {
   border-radius: 999px;
   background: var(--surface-soft);
   color: var(--muted);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.08em;
 }
@@ -110,7 +110,7 @@ button {
   align-items: center;
   gap: 7px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .status-dot {
@@ -132,13 +132,13 @@ button {
 }
 
 .header-button {
-  padding: 7px 12px;
+  padding: 8px 14px;
   border: 1px solid var(--border);
   border-radius: 9px;
   background: var(--surface);
   color: var(--text);
   cursor: pointer;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 650;
 }
 
@@ -180,14 +180,14 @@ button {
 
 .chat-topbar h1 {
   margin: 0;
-  font-size: 17px;
+  font-size: 18px;
   letter-spacing: -0.02em;
 }
 
 .chat-topbar p {
   margin: 4px 0 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .message-scroll {
@@ -248,7 +248,7 @@ button {
 .message-author {
   margin: 0 0 6px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
 }
 
@@ -261,7 +261,7 @@ button {
   border: 1px solid var(--border);
   border-radius: 5px 15px 15px;
   background: var(--sidebar);
-  font-size: 14.5px;
+  font-size: 15.5px;
 }
 
 .user-message .message-bubble {
@@ -411,6 +411,13 @@ button {
   font-size: 10px;
 }
 
+a.message-attachment {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: currentColor;
+  text-underline-offset: 2px;
+}
+
 .message-status {
   margin-top: 8px;
   color: var(--muted);
@@ -465,13 +472,13 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 6px 10px;
+  padding: 7px 11px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface);
   color: var(--muted);
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
 }
 
@@ -522,16 +529,16 @@ textarea {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface-soft);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .question-input {
   display: block;
   max-height: 220px;
-  min-height: 48px;
+  min-height: 52px;
   padding: 10px 6px 5px;
   overflow-y: auto;
-  font-size: 15px;
+  font-size: 16px;
 }
 
 textarea::placeholder {
@@ -567,10 +574,10 @@ textarea::placeholder {
 
 .mode-picker span {
   display: inline-block;
-  padding: 6px 11px;
+  padding: 7px 12px;
   border-radius: 7px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
 }
 
@@ -593,13 +600,13 @@ textarea::placeholder {
 
 .composer-hint {
   color: var(--faint);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .send-button {
   display: inline-flex;
-  min-width: 74px;
-  height: 37px;
+  min-width: 82px;
+  height: 40px;
   align-items: center;
   justify-content: center;
   gap: 6px;
@@ -608,7 +615,7 @@ textarea::placeholder {
   background: var(--accent);
   color: white;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 750;
 }
 
@@ -625,7 +632,7 @@ textarea::placeholder {
   min-height: 17px;
   margin: 6px 2px 0;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .form-message.error {
@@ -691,7 +698,7 @@ textarea::placeholder {
 .eyebrow {
   margin: 0 0 4px;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 750;
   letter-spacing: 0.11em;
   text-transform: uppercase;
@@ -699,18 +706,18 @@ textarea::placeholder {
 
 .sidebar-heading h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: 18px;
 }
 
 .status-badge {
   display: inline-flex;
-  min-height: 25px;
+  min-height: 27px;
   align-items: center;
   padding: 4px 8px;
   border-radius: 999px;
   background: var(--surface-soft);
   color: var(--muted);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
 }
 
@@ -770,7 +777,7 @@ textarea::placeholder {
 
 .step {
   color: var(--faint);
-  font-size: 9px;
+  font-size: 10px;
 }
 
 .step.active {
@@ -781,7 +788,7 @@ textarea::placeholder {
 .task-message {
   margin: 12px 0 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .text-button {
@@ -790,7 +797,7 @@ textarea::placeholder {
   background: transparent;
   color: var(--accent);
   cursor: pointer;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
 }
 
@@ -808,9 +815,9 @@ textarea::placeholder {
   grid-template-columns: 7px minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
-  padding: 11px 5px;
+  padding: 10px 5px;
   border: 0;
-  border-top: 1px solid var(--border);
+  border-top: 0;
   background: transparent;
   color: inherit;
   cursor: pointer;
@@ -853,17 +860,46 @@ textarea::placeholder {
 }
 
 .recent-copy strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .recent-copy small,
 .recent-time {
   color: var(--faint);
-  font-size: 8px;
+  font-size: 9.5px;
 }
 
 .recent-copy small {
   margin-top: 2px;
+}
+
+.recent-row {
+  padding: 3px 5px 8px;
+  border-top: 1px solid var(--border);
+}
+
+.recent-row .recent-item {
+  width: 100%;
+}
+
+.recent-file-link {
+  display: inline-flex;
+  max-width: calc(100% - 20px);
+  margin-left: 15px;
+  padding: 3px 7px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 10px;
+  font-weight: 650;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-file-link:hover {
+  background: #dfe6ff;
 }
 
 .empty-state {
@@ -871,7 +907,7 @@ textarea::placeholder {
   padding: 14px 5px;
   border-top: 1px solid var(--border);
   color: var(--faint);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 [hidden] {

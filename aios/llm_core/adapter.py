@@ -5,7 +5,6 @@ from aios.llm_core.rate_limiter import QuotaConfig, RateLimiter
 from aios.llm_core.local import DemoBackend, HfLocalBackend
 from aios.utils.id_generator import generator_tool_call_id
 from cerebrum.llm.apis import LLMQuery, LLMResponse
-from litellm import completion
 import json
 from math import isfinite
 from .utils import merge_messages_with_tools, merge_messages_with_response_format, slash_to_double_underscore, double_underscore_to_slash, decode_litellm_tool_calls, decode_hf_tool_calls
@@ -22,7 +21,6 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import threading
 import traceback
-import litellm
 import requests
 from .utils import check_availability_for_selected_llm_lists
 
@@ -31,6 +29,14 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(level
 logger = logging.getLogger(__name__)
 
 from openai import OpenAI, APIError, RateLimitError, AuthenticationError, BadRequestError, APITimeoutError, APIConnectionError
+
+
+def _is_litellm_not_found(error: Exception) -> bool:
+    try:
+        import litellm
+    except ImportError:
+        return False
+    return isinstance(error, litellm.exceptions.NotFound)
 
 @dataclass
 class LLMConfig:
@@ -460,7 +466,7 @@ class LLMAdapter:
         elif isinstance(error, APIError): # General API error from provider
             status_code = 502 # Bad Gateway (if error seems provider-side)
             user_message = f"API Error from model '{model_name}'. The provider reported an issue."
-        elif isinstance(error, litellm.exceptions.NotFound):
+        elif _is_litellm_not_found(error):
             status_code = 404 # Not Found
             user_message = f"Model Not Found: The specified model '{model_name}' could not be found or accessed."
         # --- Add more specific exception checks as needed ---
@@ -980,6 +986,8 @@ class LLMAdapter:
                         )
                     # Use LiteLLM completion
                     logger.debug(f"[{model_name}] Calling litellm.completion for model: {model}")
+                    import litellm
+
                     # LiteLLM raises specific exceptions on failure
                     response = litellm.completion(model=model, **completion_kwargs)
                     logger.debug(f"[{model_name}] LiteLLM response received.")
