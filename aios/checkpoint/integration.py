@@ -13,6 +13,7 @@ run_id 的来源：
 from __future__ import annotations
 
 import threading
+from contextlib import contextmanager
 from typing import Any, Callable, Optional
 
 from .manager import get_checkpoint_manager
@@ -68,12 +69,24 @@ def _describe(query: Any) -> tuple:
     return cls_name, tool_name, payload
 
 
+@contextmanager
+def checkpoint_at_workflow_boundary():
+    previous = getattr(_run_ctx, "workflow_managed", False)
+    _run_ctx.workflow_managed = True
+    try:
+        yield
+    finally:
+        _run_ctx.workflow_managed = previous
+
+
 def run_guarded(agent_name: str, query: Any, call: Callable[[], Any]) -> Any:
     """
     包一个 syscall 执行的 checkpoint 守卫。
 
     与直接调用 `call()` 的唯一区别：成功/失败都会留下持久化记录。
     """
+    if getattr(_run_ctx, "workflow_managed", False):
+        return call()
     manager = get_checkpoint_manager()
     if not manager.enabled:
         return call()

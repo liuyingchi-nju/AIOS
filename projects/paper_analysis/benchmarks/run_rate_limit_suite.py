@@ -22,10 +22,10 @@ from urllib.request import Request, urlopen
 
 import yaml
 
-from scripts.benchmark_rate_limit import request_json
+from projects.paper_analysis.benchmarks.benchmark_rate_limit import request_json
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 
 
 @dataclass(frozen=True)
@@ -142,7 +142,7 @@ def run_round(checkout, output, scenario, w, repeat, group, port):
     (out / "config.yaml").write_text(config, encoding="utf-8")
     (checkout / "aios/config/config.yaml").write_text(config, encoding="utf-8")
     mock_command = [
-        sys.executable, "scripts/mock_model_api.py", "--port", str(port + 1),
+        sys.executable, "-m", "projects.paper_analysis.benchmarks.mock_model_api", "--port", str(port + 1),
         "--rpm", str(w.rpm), "--tpm", str(w.tpm), "--concurrency", str(w.concurrency),
         "--latency", str(w.latency), "--inject-429", str(w.injected),
     ]
@@ -151,7 +151,7 @@ def run_round(checkout, output, scenario, w, repeat, group, port):
         "--host", "127.0.0.1", "--port", str(port),
     ]
     client_command = [
-        sys.executable, "scripts/benchmark_rate_limit.py", "--group", group,
+        sys.executable, "-m", "projects.paper_analysis.benchmarks.benchmark_rate_limit", "--group", group,
         "--site", site, "--mock", mock, "--quick", str(w.quick), "--deep", str(w.deep),
         "--poll-interval", "0.25", "--output", str(out / "raw.json"),
     ]
@@ -247,8 +247,8 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     selected = dict.fromkeys(args.scenario or WORKLOADS)
-    paths = ["scripts/mock_model_api.py", "scripts/benchmark_rate_limit.py", "scripts/run_rate_limit_suite.py",
-             "runtime/launch.py", "runtime/web_tasks.py", "aios/scheduler/fifo_scheduler.py",
+    paths = ["projects/paper_analysis/benchmarks/mock_model_api.py", "projects/paper_analysis/benchmarks/benchmark_rate_limit.py", "projects/paper_analysis/benchmarks/run_rate_limit_suite.py",
+             "runtime/launch.py", "projects/paper_analysis/web_tasks.py", "aios/scheduler/fifo_scheduler.py",
              "aios/scheduler/quota_dispatch.py", "aios/llm_core/adapter.py",
              "aios/llm_core/rate_limiter.py", "aios/llm_core/retry_policy.py"]
     manifest = {

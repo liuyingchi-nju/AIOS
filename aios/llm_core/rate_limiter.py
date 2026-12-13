@@ -19,6 +19,7 @@ class QuotaConfig:
     token_burst: int
     max_concurrency: int
     rolling_window: bool = True
+    window_slack_seconds: float = 0.25
 
     def __post_init__(self):
         for name in ("rpm", "tpm", "request_burst", "token_burst", "max_concurrency"):
@@ -27,6 +28,9 @@ class QuotaConfig:
                 raise ValueError(f"{name} must be a positive integer")
         if type(self.rolling_window) is not bool:
             raise ValueError("rolling_window must be a boolean")
+        slack = self.window_slack_seconds
+        if type(slack) not in (int, float) or not isfinite(slack) or slack < 0:
+            raise ValueError("window_slack_seconds must be finite and nonnegative")
 
 
 @dataclass(frozen=True, eq=False)
@@ -69,6 +73,7 @@ class _Bucket:
 class _Group:
     def __init__(self, config: QuotaConfig, now: float):
         self.config = config
+        self.window_seconds = WINDOW_SECONDS + config.window_slack_seconds
         self.requests = _Bucket(config.request_burst, config.rpm)
         self.tokens = _Bucket(config.token_burst, config.tpm)
         self.updated_at = now
@@ -83,14 +88,14 @@ class _Group:
         self.requests.refill(elapsed)
         self.tokens.refill(elapsed)
         self.updated_at = now
-        while self.window and self.window[0][0] + WINDOW_SECONDS <= now:
+        while self.window and self.window[0][0] + self.window_seconds <= now:
             _, tokens = self.window.popleft()
             self.window_tokens -= tokens
 
     def window_deadlines(self, budget: int) -> tuple[float | None, float | None]:
         request_at = None
         if len(self.window) >= self.config.rpm:
-            request_at = self.window[0][0] + WINDOW_SECONDS
+            request_at = self.window[0][0] + self.window_seconds
 
         token_at = None
         excess = self.window_tokens + budget - self.config.tpm
@@ -98,7 +103,7 @@ class _Group:
             for admitted_at, tokens in self.window:
                 excess -= tokens
                 if excess <= 0:
-                    token_at = admitted_at + WINDOW_SECONDS
+                    token_at = admitted_at + self.window_seconds
                     break
         return request_at, token_at
 

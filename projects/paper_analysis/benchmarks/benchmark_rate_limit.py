@@ -26,7 +26,7 @@ def request_json(url, form=None):
 
 def run_task(base_url, run_id, mode, index, timeout, poll_interval):
     started = time.monotonic()
-    record = {"mode": mode, "index": index}
+    record = {"mode": mode, "index": index, "submitted_monotonic": started}
     try:
         task = request_json(f"{base_url}/api/tasks", {
             "mode": mode,
@@ -59,6 +59,8 @@ def main():
     parser.add_argument("--mock", default="http://127.0.0.1:18081")
     parser.add_argument("--quick", type=int, default=10)
     parser.add_argument("--deep", type=int, default=2)
+    parser.add_argument("--quick-delay", type=float, default=0,
+                        help="Seconds after deep submission to launch quick tasks")
     parser.add_argument("--timeout", type=float, default=180)
     parser.add_argument("--poll-interval", type=float, default=0.25)
     parser.add_argument("--output", type=Path, required=True)
@@ -68,6 +70,9 @@ def main():
         parser.error("Submit between 1 and 50 tasks")
     if not 0 < args.timeout < float("inf") or not 0 < args.poll_interval < float("inf"):
         parser.error("Timeout and polling interval must be finite and positive")
+
+    if not 0 <= args.quick_delay < float("inf"):
+        parser.error("Quick delay must be finite and nonnegative")
 
     site, mock = args.site.rstrip("/"), args.mock.rstrip("/")
     if request_json(f"{site}/status").get("status") != "ok":
@@ -80,9 +85,16 @@ def main():
     started = time.monotonic()
     jobs = [(mode, i + 1) for mode, count in (("quick", args.quick), ("deep", args.deep))
             for i in range(count)]
+    if args.quick_delay:
+        jobs.sort(key=lambda job: job[0])
+
+    def submit(mode, index):
+        if mode == "quick" and args.quick_delay:
+            time.sleep(max(0, started + args.quick_delay - time.monotonic()))
+        return run_task(site, run_id, mode, index, args.timeout, args.poll_interval)
+
     with ThreadPoolExecutor(max_workers=total) as pool:
-        futures = [pool.submit(run_task, site, run_id, mode, index, args.timeout, args.poll_interval)
-                   for mode, index in jobs]
+        futures = [pool.submit(submit, mode, index) for mode, index in jobs]
         tasks = [future.result() for future in futures]
     elapsed = time.monotonic() - started
     stats = request_json(f"{mock}/stats")

@@ -25,8 +25,8 @@
 
 用法
 ----
-  python experiments/harness.py            # 跑全部四组并打印表格
-  python experiments/harness.py --json out.json
+  python -m projects.paper_analysis.benchmarks.module_simulation            # 跑全部四组并打印表格
+  python -m projects.paper_analysis.benchmarks.module_simulation --json out.json
 """
 
 from __future__ import annotations

@@ -17,8 +17,8 @@ from pathlib import Path
 
 import yaml
 
-from scripts.benchmark_rate_limit import PAPER, request_json
-from scripts.run_rate_limit_suite import ROOT, WORKLOADS, service, settings
+from projects.paper_analysis.benchmarks.benchmark_rate_limit import PAPER, request_json
+from projects.paper_analysis.benchmarks.run_rate_limit_suite import ROOT, WORKLOADS, service, settings
 
 
 GROUPS = {
@@ -78,8 +78,13 @@ class Integration:
             import redis
 
             self.redis = redis.Redis.from_url(self.redis_url, socket_timeout=3, decode_responses=True)
-        raw = self.redis.get(self.contract["redis_key"].format(task_id=task_id))
-        return json.loads(raw) if raw is not None else None
+        key = self.contract["redis_key"].format(task_id=task_id)
+        records = [json.loads(raw) for raw in self.redis.lrange(key, 0, -1)]
+        if not records:
+            return None
+        records.sort(key=lambda record: record["step_idx"])
+        return {self.contract["completed_step_field"]: records[-1]["step_idx"],
+                "steps": records}
 
     def completed_step(self, record):
         return record[self.contract["completed_step_field"]]
@@ -195,8 +200,11 @@ def run_recovery(checkout, out, integration, site, mock, site_command):
             ]
             require([line for line in report if line.startswith("Mock paper response ")] == expected_answers,
                     "Report did not retain the five committed results in order")
-            evidence.update(passed=True, sections=sections, first_step_after_restart=after[0]["step"],
-                            seconds_to_resume=round(after[0]["arrival_monotonic"] - stopped_at, 3))
+            seconds = round(after[0]["arrival_monotonic"] - stopped_at, 3)
+            evidence.update(sections=sections, first_step_after_restart=after[0]["step"],
+                            seconds_to_resume=seconds)
+            require(seconds <= 30, f"Recovery exceeded 30 seconds: {seconds}")
+            evidence["passed"] = True
     except Exception as error:
         evidence["error"] = str(error)
         raise
@@ -204,7 +212,7 @@ def run_recovery(checkout, out, integration, site, mock, site_command):
         save(out / "recovery.json", evidence)
 
 
-def run_case(out, group, integration, port, *, recovery=False):
+def run_case(out, group, integration, port, *, recovery=False, quick_delay=0):
     workload = WORKLOADS["mixed"]
     site, mock = (f"http://127.0.0.1:{port + offset}" for offset in (0, 1))
     out.mkdir(parents=True)
@@ -225,7 +233,7 @@ def run_case(out, group, integration, port, *, recovery=False):
             config_text = config_text.replace(integration.redis_url, "<redis-url>")
         (out / "config.yaml").write_text(config_text, encoding="utf-8")
         mock_command = [
-            sys.executable, "scripts/mock_model_api.py", "--port", str(port + 1),
+            sys.executable, "-m", "projects.paper_analysis.benchmarks.mock_model_api", "--port", str(port + 1),
             "--rpm", str(workload.rpm), "--tpm", str(workload.tpm),
             "--concurrency", str(workload.concurrency), "--latency", str(workload.latency),
         ]
@@ -242,10 +250,12 @@ def run_case(out, group, integration, port, *, recovery=False):
                     integration.observe(site, group, out / "features.json")
                     with (out / "client.log").open("w", encoding="utf-8") as log:
                         subprocess.run([
-                            sys.executable, "scripts/benchmark_rate_limit.py", "--group", group,
+                            sys.executable, "-m", "projects.paper_analysis.benchmarks.benchmark_rate_limit", "--group", group,
                             "--site", site, "--mock", mock, "--quick", str(workload.quick),
                             "--deep", str(workload.deep), "--output", str(out / "raw.json"),
+                            "--quick-delay", str(quick_delay),
                         ], cwd=checkout, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=210)
+                    integration.observe(site, group, out / "features-after.json")
             finally:
                 save(out / "mock-stats.json", request_json(mock + "/stats"))
     return json.loads((out / "raw.json").read_text(encoding="utf-8"))
@@ -290,7 +300,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--base-port", type=int, default=18400)
-    parser.add_argument("--contract", type=Path, default=ROOT / "scripts/joint_contract.example.yaml")
+    parser.add_argument("--contract", type=Path, default=ROOT / "projects/paper_analysis/benchmarks/joint_contract.example.yaml")
     parser.add_argument("--baseline-only", action="store_true", help="Run A/B without merged features")
     args = parser.parse_args()
     if args.rounds < 1 or not 1024 <= args.base_port < 65535:
@@ -312,7 +322,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True)
     source_files = [
-        path for folder in ("aios", "runtime", "scripts")
+        path for folder in ("aios", "runtime", "projects/paper_analysis")
         for path in sorted((ROOT / folder).rglob("*.py"))
     ]
     save(output / "manifest.json", {

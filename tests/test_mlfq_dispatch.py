@@ -95,3 +95,21 @@ def test_low_queue_patience_derived_from_share():
         s.long_task_share = share
         s._low_queue_patience = max(1, int(round((1.0 - share) / share)))
         assert s._low_queue_patience == expect, (share, s._low_queue_patience)
+
+
+def test_quota_waiter_retains_priority_and_does_not_count_as_dispatch():
+    scheduler = make()
+    deep = FakeSyscall("paper_web_deep")
+    quick = FakeSyscall("paper_web_quick")
+    quick.query = {"paper": "analysis of research reports"}
+    scheduler._enqueue("LLM", deep)
+    quick_record = scheduler._enqueue("LLM", quick)
+
+    def admit(_record, syscall):
+        return "wait" if syscall is quick else "run"
+
+    assert scheduler._pop_next("LLM", attempt=admit)[1] is deep
+    assert scheduler.stats.dispatch_counts == [0, 0, 1]
+    assert scheduler.queues["LLM"][0][0] == (quick_record, quick)
+    assert scheduler._pop_next("LLM", attempt=lambda *_: "run")[1] is quick
+    assert scheduler.stats.dispatch_counts == [1, 0, 1]

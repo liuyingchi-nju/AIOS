@@ -25,6 +25,7 @@ class _Pending:
     retry_at: float = 0.0
     wait_reasons: tuple[str, ...] = ()
     retries: int = 0
+    record: object = None
 
 
 def _finish(syscall, response):
@@ -70,6 +71,8 @@ def _run(adaptor, item, permit):
     if not response.finished:
         item.quota = adaptor.quota_request(item.model_idx, item.syscall)
         item.retry_at = 0.0
+        if item.record is not None:
+            item.record.slices_used += 1
         return item
     if adaptor.context_manager is not None:
         adaptor.context_manager.clear_context(item.syscall.get_pid())
@@ -95,57 +98,68 @@ def _enqueue(adaptor, pending, syscall, time_slice):
         _fail(syscall, 500, "LLM routing failed")
 
 
+def _try_dispatch(adaptor, item, pool, running, blocked_groups, *, time_slice=None):
+    now = time.monotonic()
+    if now >= item.deadline:
+        status = 429 if item.retries else 503
+        _terminate(adaptor, item, status, "Timed out waiting for model quota or an execution slot")
+        return "discard"
+    group = item.quota[0] if item.quota is not None else None
+    if len(running) >= adaptor.max_batch_workers or group in blocked_groups or now < item.retry_at:
+        return "wait"
+    permit = None
+    if item.quota is not None:
+        decision = adaptor.rate_limiter.try_acquire(*item.quota)
+        if isinstance(decision, Wait):
+            if item.wait_reasons != decision.reasons:
+                logger.debug("LLM syscall %s waiting for %s (%s)",
+                             item.syscall.get_pid(), group, ", ".join(decision.reasons))
+                item.wait_reasons = decision.reasons
+            item.retry_at = decision.retry_at or 0.0
+            return "wait"
+        if isinstance(decision, Rejected):
+            _terminate(adaptor, item, 400,
+                       f"Token budget exceeds quota capacity ({decision.max_token_budget})")
+            return "discard"
+        permit = decision
+        logger.debug("LLM syscall %s admitted to %s with budget %s", item.syscall.get_pid(), *item.quota)
+    if time_slice is not None:
+        item.syscall.set_time_limit(time_slice)
+    if item.record is not None and item.record.start_time is None:
+        item.record.start_time = time.time()
+    try:
+        running[pool.submit(_run, adaptor, item, permit)] = item
+    except RuntimeError:
+        if permit is not None:
+            adaptor.rate_limiter.release(permit)
+        _terminate(adaptor, item, 503, "Model execution pool is stopping")
+        return "discard"
+    return "run"
+
+
 def _dispatch(adaptor, pending, pool, running):
-    # Visit each request once, keeping the relative order of requests that wait.
     blocked_groups = set()
     for _ in range(len(pending)):
         item = pending.popleft()
-        now = time.monotonic()
-        if now >= item.deadline:
-            status = 429 if item.retries else 503
-            _terminate(adaptor, item, status, "Timed out waiting for model quota or an execution slot")
-            continue
-        group = item.quota[0] if item.quota is not None else None
-        if (
-            len(running) >= adaptor.max_batch_workers
-            or group in blocked_groups
-            or now < item.retry_at
-        ):
+        if _try_dispatch(adaptor, item, pool, running, blocked_groups) == "wait":
             pending.append(item)
-            if group is not None:
-                blocked_groups.add(group)
-            continue
-        permit = None
-        if item.quota is not None:
-            decision = adaptor.rate_limiter.try_acquire(*item.quota)
-            if isinstance(decision, Wait):
-                if item.wait_reasons != decision.reasons:
-                    logger.debug(
-                        "LLM syscall %s waiting for %s (%s)",
-                        item.syscall.get_pid(), group, ", ".join(decision.reasons),
-                    )
-                    item.wait_reasons = decision.reasons
-                item.retry_at = decision.retry_at or 0.0
-                blocked_groups.add(group)
-                pending.append(item)
-                continue
-            if isinstance(decision, Rejected):
-                _terminate(
-                    adaptor, item, 400,
-                    f"Token budget exceeds quota capacity ({decision.max_token_budget})",
-                )
-                continue
-            permit = decision
-            logger.debug("LLM syscall %s admitted to %s with budget %s", item.syscall.get_pid(), *item.quota)
-        try:
-            running[pool.submit(_run, adaptor, item, permit)] = item
-        except RuntimeError:
-            if permit is not None:
-                adaptor.rate_limiter.release(permit)
-            _terminate(adaptor, item, 503, "Model execution pool is stopping")
+            if item.quota is not None:
+                blocked_groups.add(item.quota[0])
 
 
-def _collect(adaptor, pending, running, *, stopping=False):
+def _dispatch_mlfq(adaptor, scheduler, pool, running):
+    scheduler._apply_aging("LLM")
+    blocked_groups = set()
+
+    def attempt(record, item):
+        return _try_dispatch(adaptor, item, pool, running, blocked_groups,
+                             time_slice=float(scheduler.time_slices[record.queue]))
+
+    while scheduler._pop_next("LLM", attempt=attempt) is not None:
+        pass
+
+
+def _collect(adaptor, pending, running, *, stopping=False, mlfq=None):
     for future in list(running):
         if not stopping and not future.done():
             continue
@@ -159,30 +173,49 @@ def _collect(adaptor, pending, running, *, stopping=False):
         if deferred is not None:
             if stopping:
                 _terminate(adaptor, deferred, 503, "LLM scheduler stopped")
-            else:
+            elif mlfq is None:
                 pending.append(deferred)
+            elif deferred.retry_at:
+                mlfq._requeue("LLM", deferred.record, deferred, demote=False)
+            else:
+                mlfq._requeue_after_slice("LLM", deferred.record, deferred)
+        elif item.record is not None:
+            item.record.end_time = time.time()
+            item.record.slices_used += 1
 
 
-def process_quota_requests(adaptor, get_request, is_active, *, time_slice=None):
+def process_quota_requests(adaptor, get_request, is_active, *, time_slice=None, mlfq=None):
     """Run admission for FIFO or for time-sliced requests using the timed queue getter."""
     pending = deque()
     running = {}
     with ThreadPoolExecutor(max_workers=adaptor.max_batch_workers, thread_name_prefix="LLMQuota") as pool:
         try:
             while is_active():
-                _collect(adaptor, pending, running)
-                _dispatch(adaptor, pending, pool, running)
+                _collect(adaptor, pending, running, mlfq=mlfq)
+                if mlfq is None:
+                    _dispatch(adaptor, pending, pool, running)
+                else:
+                    _dispatch_mlfq(adaptor, mlfq, pool, running)
                 try:
                     syscall = get_request()
                 except Empty:
                     continue
                 if is_active():
                     _enqueue(adaptor, pending, syscall, time_slice)
+                    if mlfq is not None:
+                        while pending:
+                            item = pending.popleft()
+                            item.record = mlfq._enqueue("LLM", item.syscall, payload=item)
                 else:
                     _fail(syscall, 503, "LLM scheduler stopped")
         finally:
             for item in pending:
                 _terminate(adaptor, item, 503, "LLM scheduler stopped")
+            if mlfq is not None:
+                for queue in mlfq.queues["LLM"]:
+                    while queue:
+                        _, item = queue.popleft()
+                        _terminate(adaptor, item, 503, "LLM scheduler stopped")
             # Requests still in the ingress queue also have waiting syscall threads.
             while True:
                 try:

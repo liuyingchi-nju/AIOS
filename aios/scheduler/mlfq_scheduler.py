@@ -31,6 +31,7 @@ from threading import Lock
 from typing import Any, Callable, Dict, List, Optional
 
 from .base import BaseScheduler
+from .quota_dispatch import process_quota_requests
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +174,10 @@ class MLFQScheduler(BaseScheduler):
         - 其余 → Q1
         """
         name = str(getattr(syscall, "agent_name", "")).lower()
+        if name == "paper_web_quick":
+            return PRIORITY_HIGH
+        if name == "paper_web_deep":
+            return PRIORITY_LOW
         query_repr = str(getattr(syscall, "query", "")).lower()
         blob = name + " " + query_repr
 
@@ -190,7 +195,7 @@ class MLFQScheduler(BaseScheduler):
     # ------------------------------------------------------------------
     # 入队 / 出队
     # ------------------------------------------------------------------
-    def _enqueue(self, syscall_type: str, syscall: Any) -> TaskRecord:
+    def _enqueue(self, syscall_type: str, syscall: Any, *, payload=None) -> TaskRecord:
         queue_idx = int(self.task_classifier(syscall))
         queue_idx = max(0, min(NUM_QUEUES - 1, queue_idx))
         now = time.time()
@@ -204,14 +209,14 @@ class MLFQScheduler(BaseScheduler):
         )
         with self._lock:
             self.stats.syscalls[record.task_id] = record
-            self.queues[syscall_type][queue_idx].append((record, syscall))
+            self.queues[syscall_type][queue_idx].append((record, syscall if payload is None else payload))
         return record
 
     def _apply_aging(self, syscall_type: str) -> None:
         """把等待过久的任务提升一级（Q0 不再提升）。"""
         now = time.time()
         with self._lock:
-            for q in range(NUM_QUEUES - 1, 0, -1):
+            for q in range(1, NUM_QUEUES):
                 queue = self.queues[syscall_type][q]
                 keep = deque()
                 promoted = []
@@ -228,40 +233,40 @@ class MLFQScheduler(BaseScheduler):
                     self.stats.promotions += 1
                     self.queues[syscall_type][q - 1].append((record, syscall))
 
-    def _pop_next(self, syscall_type: str) -> Optional[tuple]:
-        """按优先级 + 保留份额选出一个待执行任务。"""
-        self._apply_aging(syscall_type)
+    def _pop_next(self, syscall_type: str, *, attempt=None) -> Optional[tuple]:
+        """Choose a ready request; quota waiters retain their queue positions."""
+        if attempt is None:
+            self._apply_aging(syscall_type)
 
         with self._lock:
             queues = self.queues[syscall_type]
-
-            # 保留份额：如果连续调度了若干次高优先级，强制让出一次给 Q2
-            if self._high_streak >= self._low_queue_patience and queues[PRIORITY_LOW]:
-                self._high_streak = 0
-                record, syscall = queues[PRIORITY_LOW].popleft()
-                self.stats.dispatch_counts[PRIORITY_LOW] += 1
-                return record, syscall
-
-            for q in range(NUM_QUEUES):
-                if queues[q]:
-                    record, syscall = queues[q].popleft()
-                    self.stats.dispatch_counts[q] += 1
-                    if q <= PRIORITY_MID:
-                        self._high_streak += 1
-                    else:
-                        self._high_streak = 0
-                    return record, syscall
+            order = range(NUM_QUEUES)
+            if self._high_streak >= self._low_queue_patience:
+                order = (PRIORITY_LOW, PRIORITY_HIGH, PRIORITY_MID)
+            for q in order:
+                for index, (record, payload) in enumerate(queues[q]):
+                    outcome = "run" if attempt is None else attempt(record, payload)
+                    if outcome == "wait":
+                        continue
+                    del queues[q][index]
+                    if outcome == "run":
+                        self.stats.dispatch_counts[q] += 1
+                        self._high_streak = 0 if q == PRIORITY_LOW else self._high_streak + 1
+                    return record, payload
         return None
 
-    def _requeue_after_slice(self, syscall_type: str, record: TaskRecord, syscall: Any) -> None:
-        """时间片用完未完成 → 降级一层（Q2 原地轮转）。"""
+    def _requeue(self, syscall_type, record, payload, *, demote):
         with self._lock:
-            if record.queue < PRIORITY_LOW:
+            if demote and record.queue < PRIORITY_LOW:
                 record.queue += 1
                 record.demoted += 1
                 self.stats.demotions += 1
-            self.stats.syscalls[record.task_id] = record
-            self.queues[syscall_type][record.queue].append((record, syscall))
+            record.enqueue_time = time.time()
+            self.queues[syscall_type][record.queue].append((record, payload))
+
+    def _requeue_after_slice(self, syscall_type: str, record: TaskRecord, syscall: Any) -> None:
+        """时间片用完未完成 → 降级一层（Q2 原地轮转）。"""
+        self._requeue(syscall_type, record, syscall, demote=True)
 
     # ------------------------------------------------------------------
     # 执行
@@ -347,7 +352,7 @@ class MLFQScheduler(BaseScheduler):
     # BaseScheduler 接口
     # ------------------------------------------------------------------
     def process_llm_requests(self) -> None:
-        self._process_requests("LLM", self.llm.execute_llm_syscall)
+        process_quota_requests(self.llm, self.get_llm_syscall, lambda: self.active, mlfq=self)
 
     def process_memory_requests(self) -> None:
         self._process_requests("Memory", self.memory_manager.address_request)
@@ -376,7 +381,8 @@ class MLFQScheduler(BaseScheduler):
 
     def dump_stats(self, path: Optional[str] = None) -> Dict[str, Any]:
         """导出统计快照（可写入文件供实验脚本读取）。"""
-        snapshot = self.stats.snapshot()
+        with self._lock:
+            snapshot = self.stats.snapshot()
         if path:
             import json
             with open(path, "w", encoding="utf-8") as f:

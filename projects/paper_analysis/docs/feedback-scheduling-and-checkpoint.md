@@ -1,9 +1,6 @@
 # 反馈调度（MLFQ）与持久化断点续跑（Checkpoint）
 
-> 贡献范围：反馈调度 + 持久化断点续跑（代码 / 设计 / 实验验证）
-> 对接：与 API 限流部分共用同一条 Agent 调用链；四组实验中的 B/C/D 组分别打开限流、调度、checkpoint
-
----
+反馈调度、API 配额准入与检查点共用同一条模型调用链。
 
 ## 1. 反馈调度：多级反馈队列
 
@@ -11,7 +8,7 @@
 
 原始 AIOS 提供 FIFO 与轮转（RR）两种调度，都是"先来先处理 / 均分时间片"。在混合负载下会出现两个问题：
 
-1. **短任务被长任务阻塞** —— 一个 8 步的深度分析排在 30 个快速问答前面，交互体验直接崩
+1. **短任务被长任务阻塞** —— 一个 8 步的深度分析排在 30 个快速问答前面，快速问答的等待时间可能上升
 2. **长任务被饿死** —— 如果只做优先级，长任务永远排在最后，直到所有短任务清空
 
 MLFQ 同时解决这两点：**短任务靠高优先级快速通过，长任务靠保留份额保证持续推进**。
@@ -147,11 +144,9 @@ python -m pytest tests/test_mlfq_scheduler.py tests/test_checkpoint.py -v
 请求 → 【配额准入：限流器】→ 【反馈调度：MLFQ】→ 【执行：LLM/Tool/Memory/Storage】→ 【Checkpoint：每步落盘】
 ```
 
-- 限流器在 `aios/llm_core/adapter.py` 的模型调用入口（由负责限流的同学实现）
-- MLFQ 在 `aios/scheduler/`（本文件）
-- Checkpoint 在 `aios/syscall/syscall.py`（本文件）
-
-三者互不侵入：限流决定"能不能发"，调度决定"先发哪个"，checkpoint 决定"发了之后怎么记住"。
+- `aios/llm_core/rate_limiter.py` 管理模型配额。
+- `aios/scheduler/quota_dispatch.py` 在派发前申请配额，MLFQ 从可执行的请求中选择下一项。
+- `aios/checkpoint/manager.py` 保存检查点，网站在每步模型调用成功后写入该步骤的结果。
 
 ---
 
@@ -162,7 +157,7 @@ python -m pytest tests/test_mlfq_scheduler.py tests/test_checkpoint.py -v
 python -m pytest tests/test_mlfq_scheduler.py tests/test_checkpoint.py -v
 
 # 实验（四组对照）
-PYTHONPATH=. python experiments/harness.py --repeat 3 --json experiments/results.json
+python -m projects.paper_analysis.benchmarks.module_simulation --repeat 3 --json projects/paper_analysis/results/module-simulation.json
 ```
 
 切换调度器（在 `runtime/launch.py` 或 hook 调用处）：

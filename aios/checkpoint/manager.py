@@ -95,7 +95,9 @@ class CheckpointStore:
     """Redis 后端；不可用时退化为内存字典。"""
 
     def __init__(self, host: str = "localhost", port: int = 6379,
-                 db: int = 0, prefix: str = "ckpt", ttl: int = 7 * 24 * 3600):
+                 db: int = 0, prefix: str = "ckpt", ttl: int = 7 * 24 * 3600,
+                 *, redis_url: str | None = None, required: bool = False):
+        self.required = required
         self.prefix = prefix
         self.ttl = ttl
         self.degraded_count = 0
@@ -104,13 +106,15 @@ class CheckpointStore:
         self._redis = None
         try:
             import redis  # 延迟导入，未安装时直接降级
-            client = redis.Redis(host=host, port=port, db=db,
-                                 socket_connect_timeout=1,
-                                 socket_timeout=1, decode_responses=True)
+            options = dict(socket_connect_timeout=1, socket_timeout=1, decode_responses=True)
+            client = (redis.Redis.from_url(redis_url, **options) if redis_url
+                      else redis.Redis(host=host, port=port, db=db, **options))
             client.ping()
             self._redis = client
             logger.info("CheckpointStore: 已连接 Redis %s:%s/%s", host, port, db)
         except Exception as e:
+            if self.required:
+                raise RuntimeError("Redis checkpoint backend is unavailable") from e
             logger.warning("CheckpointStore: Redis 不可用（%s），降级为内存模式", e)
             self._redis = None
 
@@ -129,10 +133,37 @@ class CheckpointStore:
         try:
             return fn(self._redis)
         except Exception as e:
+            if self.required:
+                self.degraded_count += 1
+                raise RuntimeError("Redis checkpoint operation failed") from e
             logger.warning("Redis 操作失败（%s），本次降级", e)
             self.degraded_count += 1
             self._redis = None
             return fallback()
+
+    def save_completed_step(self, run_id: str, record: StepRecord) -> None:
+        intent = self._key(run_id, "intent", str(record.step_idx))
+        steps = self._key(run_id, "steps")
+        seen = self._key(run_id, "seen")
+        fingerprint = f"{record.tool_name}:{record.args_fingerprint}"
+        data = record.to_dict()
+        payload = json.dumps(data, ensure_ascii=False, default=str)
+
+        def persist(client):
+            with client.pipeline() as pipe:
+                pipe.set(intent, payload, ex=self.ttl)
+                pipe.lpush(steps, payload)
+                pipe.expire(steps, self.ttl)
+                pipe.sadd(seen, fingerprint)
+                pipe.expire(seen, self.ttl)
+                pipe.execute()
+
+        def fallback():
+            self.set_json(intent, data)
+            self.lpush_json(steps, data)
+            self.sadd(seen, fingerprint)
+
+        self._run(persist, fallback)
 
     def set_json(self, key: str, value: Any) -> None:
         payload = json.dumps(value, ensure_ascii=False, default=str)
@@ -210,7 +241,7 @@ class CheckpointManager:
     """对外的 checkpoint 接口，供 syscall 执行层调用。"""
 
     def __init__(self, store: Optional[CheckpointStore] = None, enabled: bool = True):
-        self.store = store or CheckpointStore()
+        self.store = store if store is not None else (CheckpointStore() if enabled else None)
         self.enabled = enabled
         self.stats = {
             "steps_written": 0,
@@ -268,14 +299,7 @@ class CheckpointManager:
         record.finished_at = time.time()
         if not self.enabled:
             return
-        self.store.set_json(
-            self.store._key(run_id, "intent", str(record.step_idx)),
-            record.to_dict(),
-        )
-        self.store.lpush_json(self.store._key(run_id, "steps"), record.to_dict())
-        # 幂等标记：同一 (工具 + 参数指纹) 只允许产生一次副作用
-        self.store.sadd(self.store._key(run_id, "seen"),
-                        f"{record.tool_name}:{record.args_fingerprint}")
+        self.store.save_completed_step(run_id, record)
         self.stats["steps_written"] += 1
 
     def mark_need_confirm(self, run_id: str, record: StepRecord, reason: str) -> None:
@@ -345,8 +369,8 @@ class CheckpointManager:
 
     def snapshot(self) -> Dict[str, Any]:
         data = dict(self.stats)
-        data["degraded_count"] = self.store.degraded_count
-        data["using_redis"] = self.store.using_redis
+        data["degraded_count"] = self.store.degraded_count if self.store else 0
+        data["using_redis"] = bool(self.store and self.store.using_redis)
         return data
 
 

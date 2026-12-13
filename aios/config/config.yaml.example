@@ -88,6 +88,8 @@ llms:
         token_burst: 150000
         max_concurrency: 4
         rolling_window: true
+        # Compensate for local admission-to-provider arrival jitter.
+        window_slack_seconds: 0.25
 
 memory:
   log_mode: "console" # choose from [console, file]
@@ -147,11 +149,17 @@ tool:
   mcp_server_script_path: "aios/tool/mcp_server.py"
 
 scheduler:
+  # Optional selector: fifo, rr, or mlfq.
+  # scheduler_type: mlfq
   log_mode: "console" # choose from [console, file]
 
 agent_factory:
   log_mode: "console" # choose from [console, file]
   max_workers: 64
+
+checkpoint:
+  enabled: false
+  redis_url: redis://127.0.0.1:6379/0
 
 server:
   host: "localhost"

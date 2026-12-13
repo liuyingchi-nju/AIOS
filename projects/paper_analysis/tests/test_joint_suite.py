@@ -2,9 +2,9 @@ import threading
 import time
 from unittest import TestCase
 
-from scripts.mock_model_api import DEEP_INSTRUCTIONS, Model
-from scripts.run_joint_suite import GROUPS, Integration, require_resume_trace
-from scripts.run_rate_limit_suite import WORKLOADS
+from projects.paper_analysis.benchmarks.mock_model_api import DEEP_INSTRUCTIONS, Model
+from projects.paper_analysis.benchmarks.run_joint_suite import GROUPS, Integration, require_resume_trace
+from projects.paper_analysis.benchmarks.run_rate_limit_suite import WORKLOADS
 
 
 class JointSuiteTest(TestCase):

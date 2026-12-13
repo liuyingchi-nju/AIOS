@@ -28,8 +28,10 @@ class RateLimiterTest(TestCase):
         for _ in range(2):
             self.assertTrue(limiter.release(limiter.try_acquire("shared", 1)))
         self.now += 30
-        self.assertEqual(limiter.try_acquire("shared", 1), Wait(("rpm",), 1060.0))
+        self.assertEqual(limiter.try_acquire("shared", 1), Wait(("rpm",), 1060.25))
         self.now += 30
+        self.assertEqual(limiter.try_acquire("shared", 1), Wait(("rpm",), 1060.25))
+        self.now = 1060.25
         self.assertIsInstance(limiter.try_acquire("shared", 1), Permit)
 
     def test_rolling_tpm_waits_for_enough_entries_to_expire(self):
@@ -38,10 +40,10 @@ class RateLimiterTest(TestCase):
         self.now += 10
         self.assertIsInstance(limiter.try_acquire("shared", 4), Permit)
         self.now += 20
-        self.assertEqual(limiter.try_acquire("shared", 8), Wait(("tpm",), 1070.0))
+        self.assertEqual(limiter.try_acquire("shared", 8), Wait(("tpm",), 1070.25))
         self.now = 1060.0
-        self.assertEqual(limiter.try_acquire("shared", 8), Wait(("tpm",), 1070.0))
-        self.now = 1070.0
+        self.assertEqual(limiter.try_acquire("shared", 8), Wait(("tpm",), 1070.25))
+        self.now = 1070.25
         self.assertIsInstance(limiter.try_acquire("shared", 8), Permit)
 
     def test_cooldown_and_release_are_atomic(self):
@@ -77,7 +79,7 @@ class RateLimiterTest(TestCase):
             permit = limiter.try_acquire("shared", 10)
             self.assertIsInstance(permit, Permit)
             self.assertTrue(limiter.release(permit))
-        self.assertEqual(limiter.try_acquire("shared", 10), Wait(("rpm", "tpm"), 1060.0))
+        self.assertEqual(limiter.try_acquire("shared", 10), Wait(("rpm", "tpm"), 1060.25))
 
     def test_invalid_configuration_and_impossible_budget(self):
         with self.assertRaisesRegex(ValueError, "rpm"):

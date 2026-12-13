@@ -19,20 +19,20 @@ llms:
 在项目根目录分别启动两个服务。
 
 ```bash
-python scripts/mock_model_api.py --rpm 20 --concurrency 4 --latency 2
+python -m projects.paper_analysis.benchmarks.mock_model_api --rpm 20 --concurrency 4 --latency 2
 python -m uvicorn runtime.launch:app --host 127.0.0.1 --port 18080
 ```
 
 提交一个快速问答和一个深度分析，确认深度分析完成且结果有八节。
 
 ```bash
-python scripts/benchmark_rate_limit.py --quick 1 --deep 1 --output results/smoke.json
+python -m projects.paper_analysis.benchmarks.benchmark_rate_limit --quick 1 --deep 1 --output projects/paper_analysis/results/smoke.json
 ```
 
 重启模拟服务清空配额和请求日志，再执行默认的 10 快问加 2 深度分析。
 
 ```bash
-python scripts/benchmark_rate_limit.py --output results/baseline-a.json
+python -m projects.paper_analysis.benchmarks.benchmark_rate_limit --output projects/paper_analysis/results/baseline-a.json
 ```
 
 模拟服务对准入请求使用 60 秒滚动窗口，并限制同时执行的请求数。拒绝的请求记入

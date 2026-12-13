@@ -122,6 +122,8 @@ class LLMAdapter:
         self._initialize_llms()
         rate_limit = rate_limit or {}
         self.rate_limiter = None
+        self.max_batch_workers = 8
+        self.wait_timeout_seconds = 180
         enabled = rate_limit.get("enabled", False)
         if type(enabled) is not bool:
             raise ValueError("rate_limit.enabled must be a boolean")
@@ -672,7 +674,7 @@ class LLMAdapter:
     def quota_request(self, model_idx, syscall):
         """Return the quota group and token reservation for an HTTP request."""
         group = self.llm_configs[model_idx].quota_group
-        if group is None or not isinstance(self.llms[model_idx], (str, OpenAI)):
+        if self.rate_limiter is None or group is None or not isinstance(self.llms[model_idx], (str, OpenAI)):
             return None
 
         query = syscall.query
