@@ -1,6 +1,5 @@
 from typing_extensions import Literal
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, model_validator
 from typing import Optional, Dict, Any, Union
 from dotenv import load_dotenv
@@ -24,12 +23,14 @@ from aios.hooks.modules.tool import useToolManager
 from aios.hooks.modules.agent import useFactory
 from aios.hooks.modules.scheduler import fifo_scheduler_nonblock as fifo_scheduler
 from aios.hooks.modules.scheduler import rr_scheduler_nonblock as rr_scheduler
+from aios.hooks.modules.scheduler import mlfq_scheduler_nonblock as mlfq_scheduler
+from aios.checkpoint.manager import CheckpointManager, CheckpointStore, set_checkpoint_manager
 
 from aios.syscall.syscall import useSysCall
 from aios.config.config_manager import config
 from aios.memory.context_injector import ContextInjector
 from aios.memory.conversation_extractor import ConversationExtractor
-from runtime.web_tasks import create_task_router
+from projects.paper_analysis.site import mount_paper_analysis
 
 from cerebrum.llm.apis import LLMQuery, LLMResponse
 
@@ -74,7 +75,16 @@ selected_llms = {
 }
 
 execute_request, SysCallWrapper, syscall_executor = useSysCall()
-app.include_router(create_task_router(execute_request), prefix="/api")
+checkpoint_config = config.config.get("checkpoint", {})
+checkpoint_enabled = checkpoint_config.get("enabled", False)
+if type(checkpoint_enabled) is not bool:
+    raise ValueError("checkpoint.enabled must be a boolean")
+checkpoint_manager = CheckpointManager(
+    store=CheckpointStore(redis_url=checkpoint_config.get("redis_url"), required=True)
+    if checkpoint_enabled else None,
+    enabled=checkpoint_enabled,
+)
+set_checkpoint_manager(checkpoint_manager)
 
 # Configure the root logger
 logging.basicConfig(
@@ -186,7 +196,8 @@ def initialize_llm_cores(config: dict) -> Any:
         llms = useCore(
             llm_configs=llm_configs,
             log_mode=log_mode,
-            use_context_manager=use_context_manager
+            use_context_manager=use_context_manager,
+            rate_limit=config.get("rate_limit"),
         )
         
         if llms:
@@ -245,39 +256,23 @@ def initialize_tool_manager() -> Any:
 def initialize_scheduler(components: dict, scheduler_config: dict) -> Any:
     """Initialize scheduler with components and configuration."""
     try:
-        # Get use_context setting from llms config
-        llms_config = config.get_llms_config()
-        use_context = llms_config.get("use_context_manager", False)
-
-        # Check if trying to use FIFO scheduler with context management
-        # if use_context and isinstance(scheduler_config.get("scheduler_type"), str) and scheduler_config.get("scheduler_type").lower() == "fifo":
-        #     raise ValueError("FIFO scheduler cannot be used with context management enabled. Please either disable context management or use Round Robin scheduler.")
-
-        # Round Robin scheduler
-        if use_context:
-            scheduler = rr_scheduler(
-                llm=components["llms"],   
-                memory_manager=components["memory"],
-                storage_manager=components["storage"],
-                tool_manager=components["tool"],
-                log_mode=scheduler_config.get("log_mode", "console"),
-                get_llm_syscall=None,
-                get_memory_syscall=None,
-                get_storage_syscall=None,
-                get_tool_syscall=None,
-            )
-        else:
-            scheduler = fifo_scheduler(
-                llm=components["llms"],   
-                memory_manager=components["memory"],
-                storage_manager=components["storage"],
-                tool_manager=components["tool"],
-                log_mode=scheduler_config.get("log_mode", "console"),
-                get_llm_syscall=None,
-                get_memory_syscall=None,
-                get_storage_syscall=None,
-                get_tool_syscall=None,
-            )
+        use_context = config.get_llms_config().get("use_context_manager", False)
+        name = scheduler_config.get("scheduler_type") or ("rr" if use_context else "fifo")
+        factory = {"fifo": fifo_scheduler, "rr": rr_scheduler, "mlfq": mlfq_scheduler}.get(name)
+        if factory is None:
+            raise ValueError(f"Unknown scheduler type: {name}")
+        scheduler = factory(
+            llm=components["llms"],
+            memory_manager=components["memory"],
+            storage_manager=components["storage"],
+            tool_manager=components["tool"],
+            log_mode=scheduler_config.get("log_mode", "console"),
+            get_llm_syscall=None,
+            get_memory_syscall=None,
+            get_storage_syscall=None,
+            get_tool_syscall=None,
+        )
+        scheduler.strategy_name = name
         scheduler.start()
         print("✅ Scheduler initialized and started")
         return scheduler
@@ -404,6 +399,10 @@ _ensure_initialized()
 
 def restart_kernel():
     """Restart kernel service and reload configuration"""
+    active_llm = active_components.get("llms") if active_components else None
+    configured_limit = config.get_llms_config().get("rate_limit") or {}
+    if getattr(active_llm, "rate_limiter", None) is not None or configured_limit.get("enabled"):
+        raise RuntimeError("Restart the AIOS process to change model quota settings")
     try:
         # Clean up existing components
         # for component in ["llms", "memory", "storage", "tool"]:
@@ -850,10 +849,7 @@ async def update_config(request: Request):
             detail=f"Failed to update configuration: {str(e)}"
         )
 
-# Serve the lightweight web client after all API routes have been registered.
-WEB_CLIENT_DIR = Path(__file__).resolve().parent.parent / "web"
-if WEB_CLIENT_DIR.is_dir():
-    app.mount("/", StaticFiles(directory=WEB_CLIENT_DIR, html=True), name="web")
+mount_paper_analysis(app, execute_request, checkpoint_manager, lambda: active_components)
 
 # Add a main function to run the app directly
 if __name__ == "__main__":

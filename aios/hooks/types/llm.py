@@ -14,3 +14,4 @@ class LLMParams(BaseModel):
     llm_configs: List[Dict[str, Any]]
     log_mode: str = ("console",)
     use_context_manager: bool = False
+    rate_limit: Dict[str, Any] | None = None

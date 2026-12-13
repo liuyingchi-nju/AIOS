@@ -16,6 +16,7 @@ const taskEmpty = document.querySelector("#taskEmpty");
 const taskDetail = document.querySelector("#taskDetail");
 const taskStatus = document.querySelector("#taskStatus");
 const taskMessage = document.querySelector("#taskMessage");
+const resumeButton = document.querySelector("#resumeButton");
 const progressValue = document.querySelector("#progressValue");
 const stepItems = [...document.querySelectorAll("#stepList .step")];
 const recentList = document.querySelector("#recentList");
@@ -333,6 +334,7 @@ function taskIdFrom(payload) {
 function taskStateFrom(payload) {
   const raw = String(payload.status || payload.state || "queued").toLowerCase();
   if (["completed", "done", "success", "succeeded"].includes(raw)) return "completed";
+  if (raw === "interrupted") return raw;
   if (["failed", "error"].includes(raw)) return "failed";
   if (["running", "executing", "recovering", "resumed"].includes(raw)) return "running";
   return "queued";
@@ -379,7 +381,10 @@ function renderTask(task) {
     running: "执行中",
     completed: "已完成",
     failed: "执行失败",
+    interrupted: "已中断",
   }[state];
+
+  resumeButton.hidden = state !== "interrupted";
 
   const activeIndex = state === "queued" ? 0 : state === "completed" || state === "failed" ? 3 : 1;
   stepItems.forEach((step, index) => {
@@ -394,11 +399,14 @@ function renderTask(task) {
       running: "AIOS 正在执行模型与工具调用。",
       completed: "分析已完成。",
       failed: "任务执行失败。",
+      interrupted: "任务已中断，可以从检查点继续。",
     }[state];
 
   if (activeMessage) {
     if (state === "completed") {
       updateAssistantMessage(activeMessage, resultFrom(task) || "分析已完成。", "");
+    } else if (state === "interrupted") {
+      updateAssistantMessage(activeMessage, taskMessage.textContent, "");
     } else if (state === "failed") {
       updateAssistantMessage(
         activeMessage,
@@ -443,6 +451,7 @@ function renderRecent() {
       running: "执行中",
       completed: "已完成",
       failed: "执行失败",
+      interrupted: "已中断",
     }[taskStateFrom(task)];
     copy.append(title, status);
     const time = document.createElement("span");
@@ -502,9 +511,7 @@ function restoreTaskConversation(task) {
 
 async function openTask(task) {
   restoreTaskConversation(task);
-  if (taskStateFrom(task) === "queued" || taskStateFrom(task) === "running") {
-    await pollTask(task.id);
-  }
+  await pollTask(task.id);
 }
 
 function setSelectedFile(file) {
@@ -609,6 +616,26 @@ async function submitTask(event) {
   }
 }
 
+resumeButton.addEventListener("click", async () => {
+  const id = activeTask?.id;
+  if (!id) return;
+  resumeButton.disabled = true;
+  try {
+    const response = await fetch(`/api/tasks/${encodeURIComponent(id)}/resume`, {
+      method: "POST",
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.detail || "无法恢复任务。");
+    }
+    if (activeTask?.id === id) await pollTask(id);
+  } catch (error) {
+    if (activeTask?.id === id) taskMessage.textContent = error.message;
+  } finally {
+    resumeButton.disabled = false;
+  }
+});
+
 async function pollTask(id) {
   clearTimeout(pollTimer);
   try {
@@ -619,6 +646,7 @@ async function pollTask(id) {
       throw new Error(response.status === 404 ? "任务不存在。" : "无法读取任务状态。");
     }
     const payload = await response.json();
+    if (activeTask?.id !== id) return;
     const task = { ...activeTask, ...payload, id };
     renderTask(task);
     updateSavedTask(task);
@@ -627,6 +655,7 @@ async function pollTask(id) {
       pollTimer = setTimeout(() => pollTask(id), 1300);
     }
   } catch (error) {
+    if (activeTask?.id !== id) return;
     taskMessage.textContent = error.message || "任务状态读取失败。";
     taskStatus.className = "status-badge failed";
     taskStatus.textContent = "连接异常";

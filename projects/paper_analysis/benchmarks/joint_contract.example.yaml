@@ -1,0 +1,12 @@
+# Runtime contract used by the joint experiment.
+features_endpoint: /api/experiment/features
+scheduler_values:
+  fifo: fifo
+  mlfq: mlfq
+config:
+  scheduler: scheduler.scheduler_type
+  checkpoint_enabled: checkpoint.enabled
+  redis_url: checkpoint.redis_url
+redis_key: "ckpt:{task_id}:steps"
+completed_step_field: completed_step
+resume_endpoint: "/api/tasks/{task_id}/resume"

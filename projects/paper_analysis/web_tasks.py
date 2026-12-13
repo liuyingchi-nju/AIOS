@@ -11,6 +11,9 @@ from pypdf import PdfReader
 
 from cerebrum.llm.apis import LLMQuery
 
+from aios.checkpoint.integration import checkpoint_at_workflow_boundary
+from aios.checkpoint.manager import CheckpointManager
+
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_PAPER_CHARS = 30_000
@@ -21,15 +24,17 @@ class WebTaskStore:
         self,
         max_tasks: int = 50,
         storage_path: str | Path | None = None,
+        checkpoint: CheckpointManager | None = None,
     ):
         self._tasks: dict[str, dict[str, Any]] = {}
         self._order: list[str] = []
         self._lock = threading.RLock()
         self._max_tasks = max_tasks
+        self.checkpoint = checkpoint if checkpoint and checkpoint.enabled else None
         self._storage_path = (
             Path(storage_path)
             if storage_path is not None
-            else Path(__file__).resolve().parents[1] / "proc" / "web_tasks.json"
+            else Path(__file__).resolve().parents[2] / "proc" / "web_tasks.json"
         )
         self._load()
 
@@ -66,6 +71,9 @@ class WebTaskStore:
                             "updated_at": datetime.now(timezone.utc).isoformat(),
                         }
                     )
+                    if self.checkpoint and task.get("checkpoint"):
+                        task.update(status="interrupted", message="任务已中断，可尝试恢复。",
+                                    error="")
                     interrupted.append(task_id)
             if interrupted:
                 self._save_locked()
@@ -106,6 +114,7 @@ class WebTaskStore:
             "paper_text": paper_text,
             "parent_id": parent_task_id,
             "history": (history or [])[-6:],
+            "checkpoint": bool(self.checkpoint and mode == "deep"),
             "status": "queued",
             "progress": 5,
             "current_step": "排队",
@@ -123,6 +132,24 @@ class WebTaskStore:
                 self._tasks.pop(oldest, None)
             self._save_locked()
         return task
+
+    def claim_resume(self, task_id: str):
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise HTTPException(status_code=404, detail="任务不存在")
+            if self.checkpoint is None or task["status"] != "interrupted" or not task.get("checkpoint"):
+                raise HTTPException(status_code=409, detail="该任务当前无法恢复")
+            try:
+                records = self.checkpoint.recover(task_id)["completed"]
+            except RuntimeError as exc:
+                raise HTTPException(status_code=503, detail="无法读取 Redis 检查点") from exc
+            answers = {record.step_idx: record.result for record in records
+                       if isinstance(record.result, str)}
+            if not answers or sorted(answers) != list(range(1, len(answers) + 1)) or len(answers) > 8:
+                raise HTTPException(status_code=409, detail="没有连续有效的检查点")
+            self.update(task_id, status="queued", error="", message="任务正在等待恢复。")
+            return dict(task), [answers[index] for index in sorted(answers)]
 
     def update(self, task_id: str, **changes):
         with self._lock:
@@ -183,7 +210,7 @@ def _response_text(result: Any) -> str:
     return str(response)
 
 
-def _run_llm(execute_request: Callable, prompt: str) -> str:
+def _run_llm(execute_request: Callable, prompt: str, mode: str) -> str:
     query = LLMQuery(
         messages=[
             {
@@ -198,7 +225,8 @@ def _run_llm(execute_request: Callable, prompt: str) -> str:
         action_type="chat",
         message_return_type="text",
     )
-    return _response_text(execute_request("paper_analysis_web", query))
+    with checkpoint_at_workflow_boundary():
+        return _response_text(execute_request(f"paper_web_{mode}", query))
 
 
 def _process_task(
@@ -209,6 +237,7 @@ def _process_task(
     paper_text: str,
     question: str,
     history: list[dict[str, str]],
+    restored_answers: list[str] | None = None,
 ):
     try:
         paper_text = paper_text[:MAX_PAPER_CHARS]
@@ -241,7 +270,7 @@ def _process_task(
                 current_step="生成回答",
                 message="模型正在回答问题。",
             )
-            answer = _run_llm(execute_request, context)
+            answer = _run_llm(execute_request, context, mode)
         else:
             steps = [
                 ("摘要与研究问题", "概括论文的研究问题、核心观点和主要结论。"),
@@ -253,20 +282,26 @@ def _process_task(
                 ("复现与验证", "提出验证论文结论或复现实验时需要关注的关键点。"),
                 ("综合结论", "结合以上内容，对论文价值给出简明、审慎的总结。"),
             ]
-            sections = []
-            for index, (title, instruction) in enumerate(steps):
+            answers = list(restored_answers or ())
+            manager = store.checkpoint
+            for index in range(len(answers), len(steps)):
+                title, instruction = steps[index]
                 store.update(
                     task_id,
                     progress=15 + int(75 * index / len(steps)),
                     current_step=title,
                     message=f"正在分析：{title}",
                 )
-                answer = _run_llm(
-                    execute_request,
-                    f"{context}\n\n当前分析任务：{instruction}",
-                )
-                sections.append(f"## {title}\n{answer}")
-            answer = "\n\n".join(sections)
+                prompt = f"{context}\n\n当前分析任务：{instruction}"
+                if manager:
+                    record = manager.begin_step(task_id, index + 1, "LLM", title, prompt)
+                answer = _run_llm(execute_request, prompt, mode)
+                if manager:
+                    manager.commit_step(task_id, record, answer)
+                answers.append(answer)
+            answer = "\n\n".join(
+                f"## {title}\n{answer}" for (title, _), answer in zip(steps, answers)
+            )
 
         store.update(
             task_id,
@@ -287,9 +322,9 @@ def _process_task(
         )
 
 
-def create_task_router(execute_request: Callable) -> APIRouter:
+def create_task_router(execute_request: Callable, checkpoint=None) -> APIRouter:
     router = APIRouter()
-    store = WebTaskStore()
+    store = WebTaskStore(checkpoint=checkpoint)
 
     @router.post("/tasks", status_code=202)
     async def create_task(
@@ -359,6 +394,15 @@ def create_task_router(execute_request: Callable) -> APIRouter:
             history,
         )
         return store.get(task["id"])
+
+    @router.post("/tasks/{task_id}/resume", status_code=202)
+    def resume_task(task_id: str, background_tasks: BackgroundTasks):
+        task, answers = store.claim_resume(task_id)
+        background_tasks.add_task(
+            _process_task, store, execute_request, task_id, task["mode"],
+            task["paper_text"], task["question"], task["history"], answers,
+        )
+        return store.get(task_id)
 
     @router.get("/tasks")
     def list_tasks(limit: int = 20):

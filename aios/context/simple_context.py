@@ -7,11 +7,12 @@ from litellm import completion
 
 from openai import OpenAI
 
+import logging
 import time
 import torch
 from typing import Dict, List, Any, Optional, Tuple, Union
 
-from ..llm_core.utils import decode_litellm_tool_calls, merge_messages_with_tools, merge_messages_with_response_format
+from ..llm_core.utils import merge_messages_with_tools, merge_messages_with_response_format
 
 class SimpleContextManager(BaseContextManager):
     """
@@ -58,7 +59,9 @@ class SimpleContextManager(BaseContextManager):
             temperature: float,
             max_tokens: int,
             response_format: Optional[Dict[str, Any]] = None,
-            stream: bool = True
+            stream: bool = True,
+            api_base: str | None = None,
+            request_timeout: float | None = None,
         ) -> Any:
         """
         Get a completion response from either litellm or OpenAI client.
@@ -91,9 +94,12 @@ class SimpleContextManager(BaseContextManager):
             else:
                 kwargs["stream"] = stream
                 
-            if response_format and stream:
+            if response_format:
                 kwargs["response_format"] = response_format
-                
+            if api_base:
+                kwargs["api_base"] = api_base
+            if request_timeout is not None:
+                kwargs.update(timeout=request_timeout, num_retries=0, max_retries=0)
             return completion(**kwargs)
         else:
             # Use OpenAI client
@@ -108,16 +114,20 @@ class SimpleContextManager(BaseContextManager):
             if tools:
                 kwargs["tools"] = tools
                 
-            if response_format and not stream:
+            if response_format:
                 kwargs["response_format"] = response_format
-                
+            if request_timeout is not None:
+                model_or_client = model_or_client.with_options(
+                    max_retries=0, timeout=request_timeout,
+                )
             return model_or_client.chat.completions.create(**kwargs)
 
     def process_completion_streaming_response(
             self, 
             response: Any, 
             initial_content: str,
-            time_limit: float
+            time_limit: float | None,
+            request_timeout: float | None = None,
         ) -> Tuple[str, bool]:
         """
         Process a streaming response with time limit enforcement.
@@ -130,20 +140,22 @@ class SimpleContextManager(BaseContextManager):
         Returns:
             Tuple of (completed_response, finished)
         """
-        start_time = time.time()
-        completed_response = initial_content
-        finished = True
-        
+        start_time = time.monotonic()
+        chunks = [initial_content]
         for part in response:
-            delta_content = part.choices[0].delta.content or ""
-            completed_response += delta_content
-            
-            if time.time() - start_time > time_limit:
-                if part.choices[0].finish_reason is None:
-                    finished = False
-                break
-                
-        return completed_response, finished
+            elapsed = time.monotonic() - start_time
+            if request_timeout is not None and elapsed >= request_timeout:
+                raise TimeoutError("Model stream exceeded its time limit")
+            if not part.choices:
+                continue
+            choice = part.choices[0]
+            content = choice.delta.content or ""
+            chunks.append(content)
+            if choice.finish_reason is not None:
+                return "".join(chunks), True
+            if content and time_limit is not None and elapsed >= time_limit:
+                return "".join(chunks), False
+        raise RuntimeError("Model stream ended without a finish reason")
 
     def _is_huggingface_model(self, model) -> bool:
         """
@@ -285,6 +297,16 @@ class SimpleContextManager(BaseContextManager):
         return result, finished
 
     
+    def continuation_messages(self, messages, pid):
+        prefix = self.load_context(pid)
+        if not isinstance(prefix, str) or not prefix:
+            return messages, ""
+        return [
+            *messages,
+            {"role": "assistant", "content": prefix},
+            {"role": "user", "content": "Continue from the previous answer without repeating it."},
+        ], prefix
+
     def generate_response_with_interruption(self, 
             model_name: str, 
             model: Union[str, OpenAI, Any], 
@@ -295,7 +317,9 @@ class SimpleContextManager(BaseContextManager):
             max_tokens: int,
             pid: Union[int, str], 
             time_limit: float,
-            response_format: Optional[Dict[str, Any]] = None
+            response_format: Optional[Dict[str, Any]] = None,
+            api_base: str | None = None,
+            request_timeout: float | None = None,
         ) -> Tuple[Any, bool]:
         """
         Save the context of an LLM generation.
@@ -356,49 +380,31 @@ class SimpleContextManager(BaseContextManager):
             
             return completed_response, finished
             
-        # Handle tool calls (non-streaming)
         if tools:
-            response = self._get_completion_response(
-                model_or_client=model,
-                model_name=model_name,
-                messages=messages,
-                tools=tools,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                stream=False
+            response = self.get_streaming_completion_response(
+                model, model_name, messages, tools, temperature, max_tokens,
+                stream=False, api_base=api_base, request_timeout=request_timeout,
             )
-            
-            # Process tool calls response
-            if isinstance(model, str):
-                completed_response = decode_litellm_tool_calls(response)
-            else:
-                # For OpenAI client, we need to convert the response to the expected format
-                completed_response = response
-                
-            return completed_response, True
-        
-        # Handle streaming text or JSON responses
+            return response, True
+
+        messages, prefix = self.continuation_messages(messages, pid)
         stream_response = self.get_streaming_completion_response(
-            model_or_client=model,
-            model_name=model_name,
-            messages=messages,
-            tools=None,
-            temperature=temperature,
-            max_tokens=max_tokens,
+            model, model_name, messages, None, temperature, max_tokens,
             response_format=response_format if message_return_type == "json" else None,
-            stream=True
+            api_base=api_base, request_timeout=request_timeout,
         )
-        
-        # Get initial content from the last message
-        initial_content = messages[-1]["content"] if messages and "content" in messages[-1] else ""
-        
-        # Process the streaming response
-        completed_response, finished = self.process_streaming_completion_response(
-            response=stream_response,
-            initial_content=initial_content,
-            time_limit=time_limit
-        )
-        
+        try:
+            # Keep JSON in a single generation so a continuation cannot corrupt it.
+            completed_response, finished = self.process_completion_streaming_response(
+                stream_response, prefix, None if message_return_type == "json" else time_limit,
+                request_timeout=request_timeout,
+            )
+        finally:
+            try:
+                stream_response.close()
+            except Exception:
+                logging.getLogger(__name__).warning("Could not close model stream", exc_info=True)
+
         if not finished:
             # Store the response
             self.context_dict[str(pid)] = completed_response

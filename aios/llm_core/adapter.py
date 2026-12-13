@@ -1,10 +1,13 @@
 from aios.context.simple_context import SimpleContextManager
 from aios.llm_core.routing import RouterStrategy, SequentialRouting, SmartRouting
+from aios.llm_core.retry_policy import ModelRateLimited, RetryPolicy
+from aios.llm_core.rate_limiter import QuotaConfig, RateLimiter
 from aios.llm_core.local import DemoBackend, HfLocalBackend
 from aios.utils.id_generator import generator_tool_call_id
 from cerebrum.llm.apis import LLMQuery, LLMResponse
 from litellm import completion
 import json
+from math import isfinite
 from .utils import merge_messages_with_tools, merge_messages_with_response_format, slash_to_double_underscore, double_underscore_to_slash, decode_litellm_tool_calls, decode_hf_tool_calls
 from typing import Dict, Optional, Any, List, Union
 import time
@@ -56,6 +59,7 @@ class LLMConfig:
     eval_device: Optional[str] = None
     hostname: Optional[str] = None
     api_key: Optional[str] = None
+    quota_group: Optional[str] = None
 
 class LLMAdapter:
     """
@@ -96,6 +100,7 @@ class LLMAdapter:
         log_mode: str = "console",
         use_context_manager: bool = False,
         routing_strategy: Optional[RouterStrategy] = RouterStrategy.Sequential,
+        rate_limit: Optional[Dict[str, Any]] = None,
     ):
         """
         Initialize the LLMAdapter.
@@ -115,6 +120,38 @@ class LLMAdapter:
         
         self._setup_api_keys()
         self._initialize_llms()
+        rate_limit = rate_limit or {}
+        self.rate_limiter = None
+        self.max_batch_workers = 8
+        self.wait_timeout_seconds = 180
+        enabled = rate_limit.get("enabled", False)
+        if type(enabled) is not bool:
+            raise ValueError("rate_limit.enabled must be a boolean")
+        if enabled:
+            groups = {
+                name: QuotaConfig(**values)
+                for name, values in rate_limit["groups"].items()
+            }
+            if not groups:
+                raise ValueError("API quota admission requires at least one quota group")
+            for model_config in self.llm_configs:
+                if model_config.quota_group is not None and model_config.quota_group not in groups:
+                    raise ValueError(f"Unknown quota group for model {model_config.name}")
+            if not any(
+                model_config.quota_group is not None and isinstance(model, (str, OpenAI))
+                for model_config, model in zip(self.llm_configs, self.llms)
+            ):
+                raise ValueError("Assign a quota group to at least one HTTP model")
+            self.max_batch_workers = rate_limit.get("max_batch_workers", 8)
+            self.wait_timeout_seconds = rate_limit.get("wait_timeout_seconds", 180)
+            self.request_timeout_seconds = rate_limit.get("request_timeout_seconds", 30)
+            if type(self.max_batch_workers) is not int or self.max_batch_workers < 1:
+                raise ValueError("max_batch_workers must be a positive integer")
+            for timeout in (self.wait_timeout_seconds, self.request_timeout_seconds):
+                if type(timeout) not in (int, float) or not isfinite(timeout) or timeout <= 0:
+                    raise ValueError("Rate limiter timeouts must be finite and positive")
+            self.retry_policy = RetryPolicy(**rate_limit.get("retry", {}))
+            self.rate_limiter = RateLimiter(groups)
         
         # Extract Ollama hostname from the first Ollama config entry
         self._ollama_hostname = "http://localhost:11434"
@@ -190,7 +227,8 @@ class LLMAdapter:
                     max_gpu_memory=config_dict.get("max_gpu_memory"),
                     eval_device=config_dict.get("eval_device"),
                     hostname=config_dict.get("hostname"),
-                    api_key=config_dict.get("api_key")
+                    api_key=config_dict.get("api_key"),
+                    quota_group=config_dict.get("quota_group"),
                 )
                 if not llm_config.name or not llm_config.backend:
                     logger.warning(f"Skipping incomplete LLM config: {config_dict}")
@@ -413,7 +451,7 @@ class LLMAdapter:
         elif isinstance(error, BadRequestError) or "bad request" in error_msg.lower() or "invalid parameter" in error_msg.lower() :
             status_code = 400 # Bad Request
             user_message = f"Invalid Request for model '{model_name}'. Check your input parameters (e.g., messages, tools format)."
-        elif isinstance(error, APITimeoutError) or "timeout" in error_msg.lower():
+        elif isinstance(error, (APITimeoutError, TimeoutError)) or "timeout" in error_msg.lower():
             status_code = 408 # Request Timeout
             user_message = f"Request Timed Out for model '{model_name}'. The operation took too long."
         elif isinstance(error, APIConnectionError) or "connection error" in error_msg.lower():
@@ -456,95 +494,10 @@ class LLMAdapter:
         start_exec_time = time.time()
         logger.info(f"Starting batch execution for {num_syscalls} LLM syscalls...")
         
-        if not self.llms:
-            logger.error("Cannot execute syscalls: No LLMs were successfully initialized.")
-            error_response = LLMResponse(
-                response_message=None,
-                error="System Error: No LLM backends available.",
-                finished=True,
-                status_code=503 # Service Unavailable
-            )
-            for llm_syscall in llm_syscalls:
-                llm_syscall.set_status("done")
-                llm_syscall.set_response(error_response)
-                llm_syscall.set_end_time(time.time())
-                llm_syscall.event.set()
-            
-            return             
-        
-        
-        selected_llm_lists = [syscall.query.llms for syscall in llm_syscalls]
-        
-        for i, selected_llm_list in enumerate(selected_llm_lists):
-            if not selected_llm_list:
-                selected_llm_lists[i] = [{"name": llm_config.name, "backend": llm_config.backend} for llm_config in self.llm_configs]
-        
-        selected_llm_lists_availability = check_availability_for_selected_llm_lists(self.available_llm_names, selected_llm_lists)
-        
-        executable_llm_syscalls = []
-        available_selected_llm_lists = []
-        
-        # breakpoint()
-        
-        for i, selected_llm_list_availability in enumerate(selected_llm_lists_availability):
-            if not selected_llm_list_availability:
-                # Attempt dynamic registration for unavailable Ollama models
-                has_ollama_unavailable = False
-                for llm in selected_llm_lists[i]:
-                    if (llm["name"] not in self.available_llm_names
-                            and llm.get("backend") == "ollama"):
-                        has_ollama_unavailable = True
-                        self._dynamic_register_ollama_model(
-                            llm["name"]
-                        )
+        grouped_tasks = self.route_llm_syscalls(llm_syscalls)
 
-                if has_ollama_unavailable:
-                    # Re-check availability after registration attempts
-                    recheck = check_availability_for_selected_llm_lists(
-                        self.available_llm_names,
-                        [selected_llm_lists[i]],
-                    )
-                    if recheck[0]:
-                        executable_llm_syscalls.append(llm_syscalls[i])
-                        available_selected_llm_lists.append(
-                            selected_llm_lists[i]
-                        )
-                        continue
-
-                # Reject: no Ollama models to try, or re-check failed
-                logger.error(f"Selected LLMs are not available for syscall at index {i}")
-                llm_syscall = llm_syscalls[i]
-                llm_syscall.set_status("done")
-                llm_syscall.set_response(LLMResponse(response_message=None, error="Selected LLMs are not all available. Please check the available LLMs.", finished=True, status_code=500))
-                llm_syscall.set_end_time(time.time())
-                llm_syscall.event.set()
-            else:
-                executable_llm_syscalls.append(llm_syscalls[i])
-                available_selected_llm_lists.append(selected_llm_lists[i])
-        
-        queries = [syscall.query.messages for syscall in executable_llm_syscalls]
-        
-        model_idxs = self.router.get_model_idxs(available_selected_llm_lists, queries)
-        
-        grouped_tasks = defaultdict(list)
-
-        for i, llm_syscall in enumerate(executable_llm_syscalls):
-            model_idx = model_idxs[i]
-            
-            if model_idx not in grouped_tasks:
-                grouped_tasks[model_idx] = []
-            grouped_tasks[model_idx].append(llm_syscall)
-            
         # --- 3. Parallel Execution using ThreadPoolExecutor ---
         if not grouped_tasks:
-            logger.warning("No tasks were grouped for execution.")
-            # Fill remaining Nones with a generic routing error if needed
-            error_response = LLMResponse(response_message=None, error="System Error: LLM routing failed.", finished=True, status_code=500)
-            for llm_syscall in executable_llm_syscalls:
-                llm_syscall.set_status("done")
-                llm_syscall.set_response(error_response)
-                llm_syscall.set_end_time(time.time())
-                llm_syscall.event.set()
             return
 
         # Determine max workers for the outer executor (managing groups)
@@ -599,7 +552,7 @@ class LLMAdapter:
                         for failed_original_idx, failed_syscall in tasks_in_failed_group:
                             if failed_original_idx not in results_dict: # Avoid overwriting if processed before crash
                                 results_dict[failed_original_idx] = error_response
-                                failed_syscall.set_status("error")
+                                failed_syscall.set_status("done")
                                 failed_syscall.set_response(error_response)
                                 failed_syscall.set_end_time(time.time())
                                 failed_syscall.event.set()
@@ -615,8 +568,10 @@ class LLMAdapter:
                 status_code=500
             )
             # Assign error to all tasks that haven't received a result yet
-            for llm_syscall in executable_llm_syscalls:
-                llm_syscall.set_status("error")
+            for llm_syscall in llm_syscalls:
+                if llm_syscall.event.is_set():
+                    continue
+                llm_syscall.set_status("done")
                 llm_syscall.set_response(error_response)
                 llm_syscall.set_end_time(time.time())
                 llm_syscall.event.set()
@@ -627,6 +582,121 @@ class LLMAdapter:
         return
 
     
+    def route_llm_syscalls(self, llm_syscalls):
+        """Resolve model indices and complete requests that cannot be routed."""
+        if not self.llms:
+            logger.error("Cannot execute syscalls: No LLMs were successfully initialized.")
+            error_response = LLMResponse(
+                response_message=None,
+                error="System Error: No LLM backends available.",
+                finished=True,
+                status_code=503 # Service Unavailable
+            )
+            for llm_syscall in llm_syscalls:
+                llm_syscall.set_status("done")
+                llm_syscall.set_response(error_response)
+                llm_syscall.set_end_time(time.time())
+                llm_syscall.event.set()
+            
+            return {}
+        
+        
+        selected_llm_lists = [syscall.query.llms for syscall in llm_syscalls]
+        
+        for i, selected_llm_list in enumerate(selected_llm_lists):
+            if not selected_llm_list:
+                selected_llm_lists[i] = [{"name": llm_config.name, "backend": llm_config.backend} for llm_config in self.llm_configs]
+        
+        selected_llm_lists_availability = check_availability_for_selected_llm_lists(self.available_llm_names, selected_llm_lists)
+        
+        executable_llm_syscalls = []
+        available_selected_llm_lists = []
+        
+        # breakpoint()
+        
+        for i, selected_llm_list_availability in enumerate(selected_llm_lists_availability):
+            if not selected_llm_list_availability:
+                # Attempt dynamic registration for unavailable Ollama models
+                has_ollama_unavailable = False
+                for llm in selected_llm_lists[i]:
+                    if (llm["name"] not in self.available_llm_names
+                            and llm.get("backend") == "ollama"):
+                        has_ollama_unavailable = True
+                        self._dynamic_register_ollama_model(
+                            llm["name"]
+                        )
+
+                if has_ollama_unavailable:
+                    # Re-check availability after registration attempts
+                    recheck = check_availability_for_selected_llm_lists(
+                        self.available_llm_names,
+                        [selected_llm_lists[i]],
+                    )
+                    if recheck[0]:
+                        executable_llm_syscalls.append(llm_syscalls[i])
+                        available_selected_llm_lists.append(
+                            selected_llm_lists[i]
+                        )
+                        continue
+
+                # Reject: no Ollama models to try, or re-check failed
+                logger.error(f"Selected LLMs are not available for syscall at index {i}")
+                llm_syscall = llm_syscalls[i]
+                llm_syscall.set_status("done")
+                llm_syscall.set_response(LLMResponse(response_message=None, error="Selected LLMs are not all available. Please check the available LLMs.", finished=True, status_code=500))
+                llm_syscall.set_end_time(time.time())
+                llm_syscall.event.set()
+            else:
+                executable_llm_syscalls.append(llm_syscalls[i])
+                available_selected_llm_lists.append(selected_llm_lists[i])
+        
+        queries = [syscall.query.messages for syscall in executable_llm_syscalls]
+        
+        if not queries:
+            return {}
+        model_idxs = self.router.get_model_idxs(available_selected_llm_lists, queries)
+        
+        grouped_tasks = defaultdict(list)
+
+        for i, llm_syscall in enumerate(executable_llm_syscalls):
+            model_idx = model_idxs[i]
+            
+            if model_idx < 0 or model_idx >= len(self.llms):
+                llm_syscall.set_status("done")
+                llm_syscall.set_response(LLMResponse(error="Model routing failed", status_code=503, finished=True))
+                llm_syscall.set_end_time(time.time())
+                llm_syscall.event.set()
+            else:
+                grouped_tasks[model_idx].append(llm_syscall)
+            
+        return grouped_tasks
+
+    def quota_request(self, model_idx, syscall):
+        """Return the quota group and token reservation for an HTTP request."""
+        group = self.llm_configs[model_idx].quota_group
+        if self.rate_limiter is None or group is None or not isinstance(self.llms[model_idx], (str, OpenAI)):
+            return None
+
+        query = syscall.query
+        if not isinstance(query.messages, list) or not query.messages:
+            raise ValueError("Syscall query must contain a non-empty list of messages.")
+        max_tokens = query.max_new_tokens if query.max_new_tokens is not None else 1000
+        if type(max_tokens) is not int or max_tokens < 1:
+            raise ValueError("max_new_tokens must be a positive integer")
+        messages = query.messages
+        if self.context_manager and not query.tools:
+            messages, _ = self.context_manager.continuation_messages(messages, syscall.get_pid())
+        payload = json.dumps(
+            {
+                "messages": messages,
+                "tools": slash_to_double_underscore(query.tools) if query.tools else None,
+                "response_format": query.response_format,
+            },
+            ensure_ascii=False,
+        )
+        # A deterministic estimate for custom endpoints with unknown tokenizers.
+        return group, len(payload.encode("utf-8")) + max_tokens
+
     def _process_batch_for_model(self, model_idx, tasks_with_indices):
         """
         Process a batch of tasks assigned to a specific model index using another ThreadPoolExecutor.
@@ -744,6 +814,7 @@ class LLMAdapter:
                     ))
             
             # --- Model Response Generation ---
+            managed = self.rate_limiter is not None and model_config.quota_group is not None
             try:
                 completed_response, finished = self._get_model_response(
                     model_name=model_name,
@@ -755,12 +826,15 @@ class LLMAdapter:
                     message_return_type=message_return_type,
                     response_format=response_format,
                     temperature=temperature,
-                    max_tokens=max_tokens
+                    max_tokens=max_tokens,
+                    managed=managed,
                 )
             except Exception as e:
                 # Handle errors specifically from _get_model_response (API errors, timeouts etc.)
                 # The exception 'e' here could be a custom exception raised by _get_model_response
                 # or a standard one. _handle_completion_error should classify it.
+                if managed and (isinstance(e, RateLimitError) or getattr(e, "status_code", None) == 429):
+                    raise ModelRateLimited.from_provider(e) from e
                 logger.warning(f"Model response generation failed for {model_name}: {e}") # Warning level as it's handled
                 return (llm_syscall, self._handle_completion_error(e, model_name))
 
@@ -784,6 +858,8 @@ class LLMAdapter:
                     status_code=500
                 ))
 
+        except ModelRateLimited:
+            raise
         except Exception as e:
             # Catch-all for unexpected errors within the execute_llm_syscall function itself
             logger.error(f"Unexpected critical error during syscall execution for {model_name}: {e}", exc_info=True)
@@ -811,7 +887,8 @@ class LLMAdapter:
         message_return_type: Optional[str] = "text",
         response_format: Optional[Dict[str, Dict]] = None,
         temperature: float = 1.0,
-        max_tokens: int = 1000
+        max_tokens: int = 1000,
+        managed: bool = False,
     ) -> tuple[Union[str, List, Dict], bool]: # Return type depends on success/tool use
         """
         Get response from the specific model backend. Handles API calls and context management.
@@ -857,7 +934,8 @@ class LLMAdapter:
                     response_format=response_format,
                     temperature=temperature,
                     max_tokens=max_tokens,
-                    api_base=api_base # Pass api_base to context manager if needed
+                    api_base=api_base,
+                    request_timeout=self.request_timeout_seconds if managed else None,
                 )
                 # The context manager should return the raw response (str, dict, or tool call list)
                 # It might raise exceptions if interrupted or if the underlying call fails.
@@ -896,6 +974,10 @@ class LLMAdapter:
 
                 # --- Execute Call Based on Model Type ---
                 if isinstance(model, str):
+                    if managed:
+                        completion_kwargs.update(
+                            timeout=self.request_timeout_seconds, num_retries=0, max_retries=0
+                        )
                     # Use LiteLLM completion
                     logger.debug(f"[{model_name}] Calling litellm.completion for model: {model}")
                     # LiteLLM raises specific exceptions on failure
@@ -920,6 +1002,8 @@ class LLMAdapter:
                     # Use OpenAI client (for vLLM, SGLang, or direct OpenAI)
                     logger.debug(f"[{model_name}] Calling OpenAI client for model: {model_name}")
                     # OpenAI client raises specific exceptions
+                    if managed:
+                        model = model.with_options(max_retries=0, timeout=self.request_timeout_seconds)
                     response = model.chat.completions.create(
                         model=model_name, # Pass the specific model name if needed by the endpoint
                         **completion_kwargs
@@ -927,9 +1011,8 @@ class LLMAdapter:
                     logger.debug(f"[{model_name}] OpenAI client response received.")
 
                     message = response.choices[0].message
-                    if message.tool_calls:
-                        # logger.debug(f"[{model_name}] OpenAI client returned tool calls: {message.tool_calls}")
-                        return message.tool_calls, True # Return raw tool calls
+                    if tools:
+                        return response, True # Return raw tool calls
                     else:
                         # logger.debug(f"[{model_name}] OpenAI client returned content: {message.content[:100]}...")
                         return message.content, True

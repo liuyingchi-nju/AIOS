@@ -70,6 +70,27 @@ llms:
   log_mode: "console" # choose from [console, file]
   use_context_manager: false
 
+  # Assign quota_group: shared_account on each HTTP model using this quota.
+  rate_limit:
+    enabled: false
+    max_batch_workers: 8
+    wait_timeout_seconds: 180
+    request_timeout_seconds: 30
+    retry:
+      max_retries: 2
+      base_delay_seconds: 1
+      max_delay_seconds: 30
+    groups:
+      shared_account:
+        rpm: 20
+        tpm: 300000
+        request_burst: 4
+        token_burst: 150000
+        max_concurrency: 4
+        rolling_window: true
+        # Compensate for local admission-to-provider arrival jitter.
+        window_slack_seconds: 0.25
+
 memory:
   log_mode: "console" # choose from [console, file]
   provider: "in-house"  # Options: in-house, mem0, zep
@@ -128,11 +149,17 @@ tool:
   mcp_server_script_path: "aios/tool/mcp_server.py"
 
 scheduler:
+  # Optional selector: fifo, rr, or mlfq.
+  # scheduler_type: mlfq
   log_mode: "console" # choose from [console, file]
 
 agent_factory:
   log_mode: "console" # choose from [console, file]
   max_workers: 64
+
+checkpoint:
+  enabled: false
+  redis_url: redis://127.0.0.1:6379/0
 
 server:
   host: "localhost"
