@@ -1,0 +1,67 @@
+server:
+  # AIOS sends this value as the Authorization: Bearer token.
+  master_key_env: LITELLM_MASTER_KEY
+  require_master_key: true
+
+router:
+  routing_strategy: simple-shuffle
+  num_retries: 2
+  allowed_fails: 1
+  cooldown_time: 30
+  timeout: 180
+  enforce_model_rate_limits: true
+
+# Every public model group can contain one or more upstream deployments.
+# Deployments sharing a public name are load balanced by LiteLLM.
+# Keep only environment variable names here. Never put key values in this file.
+model_groups:
+  deepseek-chat:
+    - id: deepseek-key-1
+      model: deepseek/deepseek-chat
+      api_key_env: DEEPSEEK_API_KEY_1
+      rpm: 60
+      tpm: 120000
+
+    - id: deepseek-key-2
+      model: deepseek/deepseek-chat
+      api_key_env: DEEPSEEK_API_KEY_2
+      rpm: 60
+      tpm: 120000
+
+  # The same structure works for every LiteLLM-supported provider.
+  # Uncomment and rename the public model group to use it from AIOS.
+  # gpt-4o-mini:
+  #   - id: openai-key-1
+  #     model: openai/gpt-4o-mini
+  #     api_key_env: OPENAI_API_KEY_1
+  #   - id: openai-key-2
+  #     model: openai/gpt-4o-mini
+  #     api_key_env: OPENAI_API_KEY_2
+
+  # gemini-2.5-flash:
+  #   - id: gemini-key-1
+  #     model: gemini/gemini-2.5-flash
+  #     api_key_env: GEMINI_API_KEY_1
+
+  # llama-3.3-70b-versatile:
+  #   - id: groq-key-1
+  #     model: groq/llama-3.3-70b-versatile
+  #     api_key_env: GROQ_API_KEY_1
+
+  # claude-3-5-sonnet:
+  #   - id: anthropic-key-1
+  #     model: anthropic/claude-3-5-sonnet-latest
+  #     api_key_env: ANTHROPIC_API_KEY_1
+
+  # huggingface-endpoint:
+  #   - id: hf-key-1
+  #     model: huggingface/your-model-id
+  #     api_key_env: HF_TOKEN_1
+  #     api_base_env: HF_ENDPOINT_1
+
+  # Any OpenAI-compatible endpoint uses the openai/ prefix.
+  # openai-compatible-model:
+  #   - id: compatible-key-1
+  #     model: openai/your-model-id
+  #     api_key_env: COMPATIBLE_API_KEY_1
+  #     api_base_env: COMPATIBLE_API_BASE_1

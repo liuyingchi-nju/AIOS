@@ -31,6 +31,24 @@ logger = logging.getLogger(__name__)
 from openai import OpenAI, APIError, RateLimitError, AuthenticationError, BadRequestError, APITimeoutError, APIConnectionError
 
 
+def _resolve_env_reference(value: Optional[str]) -> Optional[str]:
+    """Resolve a non-secret config reference such as ``os.environ/NAME``."""
+    if not isinstance(value, str):
+        return value
+    if value.startswith("os.environ/"):
+        name = value.split("/", 1)[1]
+    elif value.startswith("env:"):
+        name = value.split(":", 1)[1]
+    else:
+        return value
+    if not name:
+        raise ValueError("environment reference is empty")
+    resolved = os.getenv(name)
+    if resolved is None or resolved == "":
+        raise ValueError(f"environment variable {name!r} is not set")
+    return resolved
+
+
 def _is_litellm_not_found(error: Exception) -> bool:
     try:
         import litellm
@@ -287,13 +305,15 @@ class LLMAdapter:
                 
                 case "vllm" | "sglang":
                     # These use OpenAI compatible endpoints
-                    if not config.hostname:
+                    api_base = _resolve_env_reference(config.hostname)
+                    api_key = _resolve_env_reference(config.api_key)
+                    if not api_base:
                         logger.error(f"Hostname (base_url) required for {config.backend} backend ({config.name}) but not provided.")
                         return None
                     # OpenAI client init can fail if URL is malformed, though less common.
                     return OpenAI(
-                        base_url=config.hostname,
-                        api_key=config.api_key or "sk-placeholder" # Use provided key or a placeholder
+                        base_url=api_base,
+                        api_key=api_key or "sk-placeholder"
                     )
 
                 case "demo":
@@ -302,6 +322,7 @@ class LLMAdapter:
                 case _:
                     # Handle LiteLLM supported backends
                     backend_name = config.backend
+                    configured_api_key = _resolve_env_reference(config.api_key)
                     # if backend_name == "google":
                     #     backend_name = "gemini" # LiteLLM uses 'gemini'
 
@@ -314,8 +335,8 @@ class LLMAdapter:
                     }
                     if backend_name in key_var_map and not os.getenv(key_var_map[backend_name]):
                         # Allow explicit key from config as fallback
-                        if config.api_key:
-                            os.environ[key_var_map[backend_name]] = config.api_key
+                        if configured_api_key:
+                            os.environ[key_var_map[backend_name]] = configured_api_key
                             logger.info(f"Using API key from config for {backend_name}")
                         else:
                             logger.warning(f"Required API key environment variable '{key_var_map[backend_name]}' not set for {config.name} ({backend_name}).")

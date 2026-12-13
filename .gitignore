@@ -7,6 +7,7 @@ __pycache__
 context_restoration
 .pytest_cache
 .env
+.env.proxy
 temp/
 pyopenagi/environments/
 deplogs.txt
@@ -208,6 +209,7 @@ cache
 
 # Ignore configuration files
 aios/config/config.yaml
+runtime/llm_key_proxy.yaml
 
 # Runtime data directories (recreated on startup)
 proc/

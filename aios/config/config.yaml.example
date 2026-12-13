@@ -63,6 +63,16 @@ llms:
     #  backend: "vllm"
     #  hostname: "http://localhost:8091"
 
+    # Local LiteLLM key-pool gateway. Start it with
+    # scripts/start_llm_key_proxy.ps1 before starting AIOS.
+    # The public model name must match a model group in
+    # runtime/llm_key_proxy.yaml.
+    # - name: "deepseek-chat"
+    #   backend: "vllm"
+    #   hostname: "os.environ/LLM_PROXY_BASE"
+    #   api_key: "os.environ/LITELLM_MASTER_KEY"
+    #   quota_group: proxy_pool
+
   router:
     strategy: "sequential"
     bootstrap_url: "https://drive.google.com/file/d/1SF7MAvtnsED7KMeMdW3JDIWYNGPwIwL7/view"
